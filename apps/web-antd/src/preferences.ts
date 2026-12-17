@@ -16,9 +16,17 @@ interface WebAntdPreferencesExtension {
  * !!! 更改配置后请清空缓存，否则可能不生效
  */
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
   app: {
+    contentCompactWidth: 1480,
+    defaultHomePath: '/mdm/workbench',
+    enableCheckUpdates: false,
+    locale: 'zh-CN',
     name: import.meta.env.VITE_APP_TITLE,
+  },
+  copyright: {
+    companyName: 'ROOT 商品主数据中台',
+    companySiteLink: 'https://github.com/vbenjs/vue-vben-admin',
+    date: '2026',
   },
 });
 
