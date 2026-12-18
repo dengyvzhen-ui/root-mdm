@@ -2,148 +2,109 @@
 import type { DistTask } from '#/mdm/types';
 
 import { computed, ref } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
 
-import {
-  Button,
-  FormItem,
-  Input,
-  message,
-  Modal,
-  RadioGroup,
-  Space,
-  Table,
-  Tag,
-} from 'ant-design-vue';
+import { Button, Input, message, Modal, Table, Tag } from 'ant-design-vue';
 
 import { useMdmStore } from '#/mdm/store';
 
 import MdmPage from '../components/MdmPage.vue';
+import MdmQuery from '../components/MdmQuery.vue';
+import { usePager } from '../components/use-pager';
 
-const route = useRoute();
-const router = useRouter();
 const store = useMdmStore();
+const { onPage, pager, resetPage } = usePager();
 const open = ref(false);
 const taskId = ref('');
-const result = ref<'mismatch' | 'success'>('success');
-const note = ref('下游已按该版本处理');
-const system = ref('');
+const note = ref('');
+const failed = ref(false);
 
-const receiptMode = computed(() => route.name === 'MdmReceipt');
+function statusText(status: DistTask['status']) {
+  if (status === 'success') {
+    return '成功';
+  }
+  if (status === 'mismatch') {
+    return '失败';
+  }
+  return '处理中';
+}
+
 const rows = computed(() =>
-  store.db.tasks.filter(
-    (item) => !system.value || item.targetSystem === system.value,
-  ),
+  store.db.tasks.map((item) => ({
+    id: item.id,
+    masterCode: item.masterCode,
+    reason: item.receiptNote,
+    status: item.status,
+    statusText: statusText(item.status),
+    targetSystem: item.targetSystem,
+  })),
 );
 
-function show(record: DistTask) {
-  taskId.value = record.id;
-  result.value = 'success';
-  note.value = '下游已按该版本处理';
+const columns = [
+  { key: 'id', label: '任务' },
+  { key: 'masterCode', label: '对象' },
+  { key: 'targetSystem', label: '目标' },
+  { key: 'statusText', label: '同步状态' },
+  { key: 'reason', label: '原因' },
+];
+
+function show(id: string, asFail: boolean) {
+  taskId.value = id;
+  failed.value = asFail;
+  note.value = asFail ? '下游未按该版本处理' : '下游已按该版本处理';
   open.value = true;
 }
 
 function submit() {
-  const response = store.postReceipt(taskId.value, result.value, note.value);
-  if (!response.ok) {
-    message.error(response.message);
-    return Promise.reject(new Error(response.message));
+  const result = store.postReceipt(
+    taskId.value,
+    failed.value ? 'mismatch' : 'success',
+    note.value,
+  );
+  if (!result.ok) {
+    message.error(result.message);
+    return Promise.reject(new Error(result.message));
   }
   open.value = false;
-  message.success(response.message);
+  message.success(result.message);
 }
 </script>
 
 <template>
-  <MdmPage
-    :description="
-      receiptMode
-        ? '回执按产品 SKU、版本和幂等键核销。不一致转入差异补录工单。必填未完成或工单未闭环时拦截下发。'
-        : '销售域及其他非交付领域按产品 SKU 取数。交付履约域按供货关系映射供应链 SKU，并按营销需求关联 MSKU。'
-    "
-    :title="receiptMode ? '回执核销' : '分发任务'"
-  >
-    <Space class="mb-3">
-      <RadioGroup
-        v-model:value="system"
-        :options="[
-          { label: '全部', value: '' },
-          { label: 'WMS', value: 'WMS' },
-          { label: '电商中台', value: '电商中台' },
-          { label: '关务', value: '关务' },
-        ]"
-      />
-    </Space>
-    <Table
-      :data-source="rows"
-      :pagination="{ pageSize: 8 }"
-      row-key="id"
-      :scroll="{ x: 1100 }"
-    >
-      <Table.Column data-index="id" title="任务" width="120" />
-      <Table.Column data-index="masterCode" title="主码" width="150" />
-      <Table.Column data-index="version" title="版本" width="70" />
-      <Table.Column data-index="targetSystem" title="下游" width="110" />
-      <Table.Column data-index="idempotencyKey" title="幂等键" />
-      <Table.Column title="回执" width="100">
-        <template #default="{ record }">
-          <Tag
-            :color="
-              record.status === 'success'
-                ? 'green'
-                : record.status === 'mismatch'
-                  ? 'red'
-                  : 'gold'
-            "
-          >
-            {{
-              record.status === 'success'
-                ? '一致'
-                : record.status === 'mismatch'
-                  ? '不一致'
-                  : '待回执'
-            }}
-          </Tag>
-        </template>
-      </Table.Column>
-      <Table.Column data-index="receiptNote" title="说明" width="180" />
-      <Table.Column title="操作" width="140">
-        <template #default="{ record }">
-          <Button
-            :disabled="record.status !== 'pending'"
-            type="link"
-            @click="show(record)"
-          >
-            登记回执
-          </Button>
-          <Button
-            v-if="record.diffWorkOrderId"
-            type="link"
-            @click="
-              router.push({
-                path: '/mdm/ticket/list',
-                query: { id: record.diffWorkOrderId },
-              })
-            "
-          >
-            差异单
-          </Button>
-        </template>
-      </Table.Column>
-    </Table>
-    <Modal v-model:open="open" title="登记回执" @ok="submit">
-      <FormItem label="结果">
-        <RadioGroup
-          v-model:value="result"
-          :options="[
-            { label: '一致并核销', value: 'success' },
-            { label: '不一致，转差异工单', value: 'mismatch' },
-          ]"
-        />
-      </FormItem>
-      <FormItem label="说明">
-        <Input.TextArea v-model:value="note" :rows="3" />
-      </FormItem>
+  <MdmPage title="数据分发">
+    <MdmQuery :columns="columns" :reset-page="resetPage" :rows="rows">
+      <template #default="{ rows: shown }">
+        <Table
+          :data-source="shown"
+          :pagination="pager"
+          row-key="id"
+          @change="onPage"
+        >
+          <Table.Column data-index="id" title="任务" width="120" />
+          <Table.Column data-index="masterCode" title="对象" width="160" />
+          <Table.Column data-index="targetSystem" title="目标" width="120" />
+          <Table.Column title="同步状态" width="110">
+            <template #default="{ record }">
+              <Tag :color="record.statusText === '成功' ? 'green' : 'red'">
+                {{ record.statusText }}
+              </Tag>
+            </template>
+          </Table.Column>
+          <Table.Column data-index="reason" title="原因" />
+          <Table.Column title="操作" width="150">
+            <template #default="{ record }">
+              <template v-if="record.status === 'pending'">
+                <Button type="link" @click="show(record.id, false)">
+                  成功
+                </Button>
+                <Button type="link" @click="show(record.id, true)">失败</Button>
+              </template>
+            </template>
+          </Table.Column>
+        </Table>
+      </template>
+    </MdmQuery>
+    <Modal v-model:open="open" title="登记结果" @ok="submit">
+      <Input v-model:value="note" />
     </Modal>
   </MdmPage>
 </template>

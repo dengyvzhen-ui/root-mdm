@@ -2,6 +2,7 @@
 import type { Spu } from '#/mdm/types';
 
 import { computed, reactive, ref } from 'vue';
+import { useRouter } from 'vue-router';
 
 import {
   Button,
@@ -20,20 +21,40 @@ import { GOVERNANCE_META } from '#/mdm/constants';
 import { useMdmStore } from '#/mdm/store';
 
 import MdmPage from '../components/MdmPage.vue';
+import MdmQuery from '../components/MdmQuery.vue';
+import { usePager } from '../components/use-pager';
 
 const store = useMdmStore();
-const keyword = ref('');
+const router = useRouter();
+const { onPage, pager, resetPage } = usePager();
 const open = ref(false);
 const creating = ref(false);
 const current = ref<null | Spu>(null);
+const moveTo = ref('');
 const patch = reactive({ brandCode: '', categoryCode: '', name: '' });
 const draft = reactive({ brandCode: '', categoryCode: '', name: '' });
 const rows = computed(() =>
-  store.db.spus.filter((item) => {
-    const text = `${item.code}${item.name}`.toLowerCase();
-    return text.includes(keyword.value.trim().toLowerCase());
-  }),
+  store.db.spus.map((item) => ({
+    brandText: brandName(item.brandCode),
+    categoryText: categoryName(item.categoryCode),
+    code: item.code,
+    governance: item.governance,
+    governanceText: GOVERNANCE_META[item.governance]?.label ?? item.governance,
+    name: item.name,
+    statusText: statusName(item.lifecycle || 'pending_shelf'),
+    trackText: item.track === 'rd' ? '产研' : '非产研',
+    version: item.version,
+  })),
 );
+
+const queryColumns = [
+  { key: 'code', label: 'SPU' },
+  { key: 'name', label: '名称' },
+  { key: 'brandText', label: '品牌' },
+  { key: 'categoryText', label: '类目' },
+  { key: 'trackText', label: '来源' },
+  { key: 'statusText', label: '流转状态' },
+];
 
 const brandOptions = computed(() =>
   store.db.brands.map((item) => ({ label: item.name, value: item.code })),
@@ -41,6 +62,23 @@ const brandOptions = computed(() =>
 const categoryOptions = computed(() =>
   store.db.categories.map((item) => ({ label: item.name, value: item.code })),
 );
+
+function statusName(code: string) {
+  const centers = Array.isArray(store.db.centerLifecycles)
+    ? store.db.centerLifecycles
+    : [];
+  return centers.find((item) => item.code === code)?.name ?? code;
+}
+
+const nextOptions = computed(() => {
+  if (!current.value) {
+    return [];
+  }
+  return store.nextStatusOptions(
+    'spu',
+    current.value.lifecycle || 'pending_shelf',
+  );
+});
 
 function brandName(code: string) {
   return store.db.brands.find((item) => item.code === code)?.name ?? code;
@@ -67,11 +105,23 @@ function submitCreate() {
   creating.value = false;
 }
 
+function showCode(code: string) {
+  const record = store.db.spus.find((item) => item.code === code);
+  if (record) {
+    show(record);
+  }
+}
+
 function show(record: Spu) {
   current.value = record;
   patch.name = record.name;
   patch.brandCode = record.brandCode;
   patch.categoryCode = record.categoryCode;
+  const next = store.nextStatusOptions(
+    'spu',
+    record.lifecycle || 'pending_shelf',
+  );
+  moveTo.value = next[0]?.value ?? '';
   open.value = true;
 }
 
@@ -97,63 +147,67 @@ function submitChange() {
   message.success(result.message);
   open.value = false;
 }
+
+function submitMove() {
+  if (!current.value) {
+    return;
+  }
+  const result = store.requestStatusMove(
+    'spu',
+    current.value.code,
+    moveTo.value,
+  );
+  if (!result.ok) {
+    message.error(result.message);
+    return;
+  }
+  message.success(result.message);
+  open.value = false;
+}
 </script>
 
 <template>
-  <MdmPage
-    description="SPU 是商品族，挂在它下面的产品 SKU 才是唯一主码。产研 SPU 由 PLM 同步，只可申请变更；非产研 SPU 在此创建。"
-    title="SPU"
-  >
-    <div class="mb-3 flex items-center justify-between">
-      <Input
-        v-model:value="keyword"
-        allow-clear
-        placeholder="搜索编码或名称"
-        style="width: 280px"
-      />
+  <MdmPage title="SPU">
+    <div class="mb-3 flex items-center justify-end">
       <Space>
-        <Button
-          href="https://srm.luteos.com/user/login?redirect=%2Fdashboard-srm"
-          target="_blank"
-          type="link"
-        >
-          SRM创建入口
+        <Button type="link" @click="router.push('/mdm/product/wizard')">
+          商品创建
         </Button>
         <Button type="primary" @click="openCreate">新建非产研 SPU</Button>
       </Space>
     </div>
-    <Table :data-source="rows" :pagination="{ pageSize: 8 }" row-key="code">
-      <Table.Column data-index="code" title="SPU" width="170" />
-      <Table.Column data-index="name" title="名称" />
-      <Table.Column title="品牌" width="140">
-        <template #default="{ record }">
-          {{ brandName(record.brandCode) }}
-        </template>
-      </Table.Column>
-      <Table.Column title="类目" width="140">
-        <template #default="{ record }">
-          {{ categoryName(record.categoryCode) }}
-        </template>
-      </Table.Column>
-      <Table.Column title="来源" width="100">
-        <template #default="{ record }">
-          {{ record.track === 'rd' ? '产研' : '非产研' }}
-        </template>
-      </Table.Column>
-      <Table.Column data-index="version" title="版本" width="80" />
-      <Table.Column title="状态" width="110">
-        <template #default="{ record }">
-          <Tag :color="GOVERNANCE_META[record.governance]?.color">
-            {{ GOVERNANCE_META[record.governance]?.label }}
-          </Tag>
-        </template>
-      </Table.Column>
-      <Table.Column title="操作" width="100">
-        <template #default="{ record }">
-          <Button type="link" @click="show(record)">申请变更</Button>
-        </template>
-      </Table.Column>
-    </Table>
+    <MdmQuery :columns="queryColumns" :reset-page="resetPage" :rows="rows">
+      <template #default="{ rows: shown }">
+        <Table
+          :data-source="shown"
+          :pagination="pager"
+          row-key="code"
+          @change="onPage"
+        >
+          <Table.Column data-index="code" title="SPU" width="170" />
+          <Table.Column data-index="name" title="名称" />
+          <Table.Column data-index="brandText" title="品牌" width="140" />
+          <Table.Column data-index="categoryText" title="类目" width="140" />
+          <Table.Column data-index="trackText" title="来源" width="100" />
+          <Table.Column data-index="statusText" title="流转状态" width="110" />
+          <Table.Column data-index="version" title="版本" width="80" />
+          <Table.Column title="状态" width="110">
+            <template #default="{ record }">
+              <Tag :color="GOVERNANCE_META[record.governance]?.color">
+                {{ record.governanceText }}
+              </Tag>
+            </template>
+          </Table.Column>
+          <Table.Column title="操作" width="100">
+            <template #default="{ record }">
+              <Button type="link" @click="showCode(record.code)">
+                申请变更
+              </Button>
+            </template>
+          </Table.Column>
+        </Table>
+      </template>
+    </MdmQuery>
 
     <Modal v-model:open="creating" title="新建非产研 SPU" @ok="submitCreate">
       <FormItem label="名称" required>
@@ -165,9 +219,6 @@ function submitChange() {
       <FormItem label="类目" required>
         <Select v-model:value="draft.categoryCode" :options="categoryOptions" />
       </FormItem>
-      <p class="text-xs opacity-60">
-        只创建非产研 SPU。产研 SPU 从 PLM 同步，不在这里新建。编码自动生成。
-      </p>
     </Modal>
 
     <Drawer v-model:open="open" title="申请变更 SPU" width="480">
@@ -180,8 +231,12 @@ function submitChange() {
       <FormItem label="类目">
         <Select v-model:value="patch.categoryCode" :options="categoryOptions" />
       </FormItem>
+      <FormItem label="下一状态">
+        <Select v-model:value="moveTo" :options="nextOptions" />
+      </FormItem>
       <Space>
         <Button type="primary" @click="submitChange">提交审批</Button>
+        <Button @click="submitMove">流转</Button>
       </Space>
     </Drawer>
   </MdmPage>

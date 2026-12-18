@@ -3,12 +3,41 @@ import type {
   FieldDef,
   FieldSnapshotItem,
   FieldTemplate,
+  FieldValueType,
   ProductClass,
   SkuCategory,
   TemplatePick,
 } from './types';
 
 import { SKU_PANES } from './sku-template';
+
+function fieldMeta(
+  input: 'select' | 'text',
+): Pick<
+  FieldDef,
+  | 'createdBy'
+  | 'fieldType'
+  | 'flex1'
+  | 'flex2'
+  | 'flex3'
+  | 'flex4'
+  | 'flex5'
+  | 'updatedAt'
+  | 'updatedBy'
+> {
+  const fieldType: FieldValueType = input === 'select' ? 'enum' : 'text';
+  return {
+    createdBy: 'PLM',
+    fieldType,
+    flex1: '',
+    flex2: '',
+    flex3: '',
+    flex4: '',
+    flex5: '',
+    updatedAt: '',
+    updatedBy: 'PLM',
+  };
+}
 
 function clonePick(pick: TemplatePick): TemplatePick {
   return {
@@ -42,6 +71,7 @@ export function buildFieldDefs(): FieldDef[] {
         plm: field.plm,
         required: field.required,
         unit: field.unit,
+        ...fieldMeta(field.kind),
       });
     }
     let projectName = pane.label;
@@ -57,8 +87,31 @@ export function buildFieldDefs(): FieldDef[] {
       kind: 'project',
       name: projectName,
       table: pane.table,
+      ...fieldMeta('text'),
     });
   }
+  defs.push(
+    {
+      ...fieldMeta('text'),
+      code: 'supplyVendor',
+      createdAt: '',
+      elementCodes: [],
+      flex1: '供货信息',
+      input: 'text',
+      kind: 'element',
+      name: '供应商',
+    },
+    {
+      ...fieldMeta('text'),
+      code: 'supplyUnit',
+      createdAt: '',
+      elementCodes: [],
+      flex1: '供货信息',
+      input: 'text',
+      kind: 'element',
+      name: '单位',
+    },
+  );
   return defs;
 }
 

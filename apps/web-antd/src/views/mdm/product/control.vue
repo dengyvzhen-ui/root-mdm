@@ -23,6 +23,7 @@ import { ensureLifeConfig, LIFE_SYSTEMS } from '#/mdm/lifecycle-config';
 import { useMdmStore } from '#/mdm/store';
 
 import MdmPage from '../components/MdmPage.vue';
+import StatusRules from './status-rules.vue';
 
 const store = useMdmStore();
 ensureLifeConfig(store.db);
@@ -56,11 +57,18 @@ function domainList() {
     : [];
 }
 
+function lifeRank(row: { code: string; no: number }) {
+  if (row.code === 'GA') {
+    return 2.5;
+  }
+  if (row.no === 0) {
+    return 90;
+  }
+  return row.no;
+}
+
 const centerRows = computed(() =>
-  [...centerList()].toSorted((a, b) => {
-    const rank = (no: number) => (no === 0 ? 90 : no);
-    return rank(a.no) - rank(b.no);
-  }),
+  [...centerList()].toSorted((a, b) => lifeRank(a) - lifeRank(b)),
 );
 
 function rowsOf(system: LifeSystem) {
@@ -185,6 +193,47 @@ function submitAdd() {
   adding.value = false;
 }
 
+const whenText: Record<string, string> = {
+  physical: '实物',
+  purchasable: '可采购',
+  sellable: '可销售',
+};
+const whenHint: Record<string, string> = {
+  physical: '类型或类目打了「是否实物」就下发，不看当前状态',
+  purchasable: '当前状态允许采购，且类型或类目打了「是否采购」',
+  sellable: '当前状态允许销售，且类型或类目打了「是否销售」',
+};
+
+const dispatchRows = computed(() => {
+  const rules = Array.isArray(store.db.dispatchRules)
+    ? store.db.dispatchRules
+    : [];
+  return rules.map((item) => ({
+    enabled: item.enabled,
+    hint: whenHint[item.when] ?? item.when,
+    id: item.id,
+    target: item.target,
+    whenText: whenText[item.when] ?? item.when,
+  }));
+});
+
+function textFrom(event: Event) {
+  const target = event.target;
+  if (target instanceof HTMLInputElement) {
+    return target.value;
+  }
+  return '';
+}
+
+function saveDispatch(id: string, target: string, enabled: boolean) {
+  const result = store.saveDispatchRule(id, target, enabled);
+  if (!result.ok) {
+    message.error(result.message);
+    return;
+  }
+  message.success(result.message);
+}
+
 function removeDomain(id: string) {
   const result = store.removeDomainLife(id);
   if (!result.ok) {
@@ -214,7 +263,11 @@ const addingLabel = computed(
           :scroll="{ x: 2280 }"
           size="small"
         >
-          <Table.Column data-index="no" fixed="left" title="编号" :width="72" />
+          <Table.Column fixed="left" title="编号" :width="72">
+            <template #default="{ record }">
+              {{ record.code === 'GA' ? '—' : record.no }}
+            </template>
+          </Table.Column>
           <Table.Column fixed="left" title="状态编码" :width="108">
             <template #default="{ record }">
               <span v-if="record.statusCode" class="code">{{
@@ -283,6 +336,48 @@ const addingLabel = computed(
                 </Popconfirm>
               </Space>
               <span v-else class="text-xs opacity-50">编号锁定</span>
+            </template>
+          </Table.Column>
+        </Table>
+      </Tabs.TabPane>
+
+      <Tabs.TabPane key="flow" tab="状态流转">
+        <StatusRules />
+      </Tabs.TabPane>
+
+      <Tabs.TabPane key="dispatch" tab="下发映射">
+        <p class="mb-3 text-sm opacity-70">
+          可销售的下发销售，可采购的下发采购，实物的下发
+          WMS。三个标签在基础资料的标签管理里维护，打在商品的类型或类目上。电商中台和关务仍随发布下发。
+        </p>
+        <Table
+          :data-source="dispatchRows"
+          :pagination="false"
+          row-key="id"
+          size="small"
+        >
+          <Table.Column data-index="whenText" title="条件" width="120" />
+          <Table.Column data-index="hint" title="何时下发" />
+          <Table.Column title="下发系统" width="220">
+            <template #default="{ record }">
+              <Input
+                :value="record.target"
+                @blur="
+                  (event) =>
+                    saveDispatch(record.id, textFrom(event), record.enabled)
+                "
+              />
+            </template>
+          </Table.Column>
+          <Table.Column title="启用" width="90">
+            <template #default="{ record }">
+              <Switch
+                :checked="record.enabled"
+                @change="
+                  (value) =>
+                    saveDispatch(record.id, record.target, Boolean(value))
+                "
+              />
             </template>
           </Table.Column>
         </Table>

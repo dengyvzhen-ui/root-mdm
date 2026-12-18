@@ -19,14 +19,17 @@ import {
 import { useMdmStore } from '#/mdm/store';
 
 import MdmPage from '../components/MdmPage.vue';
+import MdmQuery from '../components/MdmQuery.vue';
 
 type ClassRow = ProductClass & { children?: ClassRow[] };
 
 const store = useMdmStore();
+const locked = true;
 const keyword = ref('');
 const tagKeyword = ref('');
 const status = ref<'active' | 'all' | 'disabled'>('active');
 const source = ref<'all' | 'non_rd' | 'rd'>('all');
+const level = ref<'all' | number>('all');
 const open = ref(false);
 const isNew = ref(true);
 const readOnly = ref(false);
@@ -39,20 +42,15 @@ const form = reactive({
   tag: '',
 });
 
-const statusOptions = [
-  { label: '已生效', value: 'active' },
-  { label: '未生效', value: 'disabled' },
+const formStatusOptions = computed(() => store.enumOptions('recordStatus'));
+const statusOptions = computed(() => [
   { label: '全部状态', value: 'all' },
-];
-const sourceOptions = [
-  { label: '产研类', value: 'rd' },
-  { label: '非产研类', value: 'non_rd' },
+  ...formStatusOptions.value,
+]);
+const sourceOptions = computed(() => [
   { label: '全部来源', value: 'all' },
-];
-const formStatusOptions = [
-  { label: '已生效', value: 'active' },
-  { label: '未生效', value: 'disabled' },
-];
+  ...store.enumOptions('classSource'),
+]);
 
 const tree = computed(() => {
   const all = store.db.productClasses ?? [];
@@ -65,6 +63,9 @@ const tree = computed(() => {
   const nameQuery = keyword.value.trim();
   const tagQuery = tagKeyword.value.trim();
   const selfMatch = (item: ProductClass) => {
+    if (level.value !== 'all' && item.level !== level.value) {
+      return false;
+    }
     if (source.value !== 'all' && item.source !== source.value) {
       return false;
     }
@@ -87,7 +88,7 @@ const tree = computed(() => {
         childHit = true;
       }
     }
-    const hit = selfMatch(item) || childHit;
+    const hit = selfMatch(item) || (level.value === 'all' && childHit);
     if (hit) {
       matched.add(item.code);
     }
@@ -97,15 +98,18 @@ const tree = computed(() => {
     walk(item);
   }
   const build = (parentCode: string): ClassRow[] =>
-    (byParent.get(parentCode) ?? [])
-      .filter((item) => matched.has(item.code))
-      .map((item) => {
-        const children = build(item.code);
-        return {
+    (byParent.get(parentCode) ?? []).flatMap((item) => {
+      const children = build(item.code);
+      if (!matched.has(item.code)) {
+        return children;
+      }
+      return [
+        {
           ...item,
           children: children.length > 0 ? children : undefined,
-        };
-      });
+        },
+      ];
+    });
   return build('');
 });
 
@@ -118,15 +122,46 @@ const parentOptions = computed(() =>
     })),
 );
 
+const queryColumns = [
+  { key: 'name', label: '分类名称' },
+  { key: 'tag', label: '分类标签' },
+  { key: 'code', label: '编码' },
+];
+
+function modalTitle() {
+  if (readOnly.value) {
+    return '分类详情';
+  }
+  if (isNew.value) {
+    return '添加非产研分类';
+  }
+  return '编辑非产研分类';
+}
+
 function levelText(level: number) {
   return ['', '一级', '二级', '三级', '四级', '五级'][level] ?? `第${level}级`;
 }
+
+const levelOptions = computed(() => {
+  let max = 1;
+  for (const item of store.db.productClasses ?? []) {
+    max = Math.max(max, item.level);
+  }
+  const options: Array<{ label: string; value: 'all' | number }> = [
+    { label: '全部分类等级', value: 'all' },
+  ];
+  for (let index = 1; index <= max; index += 1) {
+    options.push({ label: levelText(index), value: index });
+  }
+  return options;
+});
 
 function reset() {
   keyword.value = '';
   tagKeyword.value = '';
   status.value = 'active';
   source.value = 'all';
+  level.value = 'all';
 }
 
 function openCreate() {
@@ -197,16 +232,18 @@ function remove(code: string) {
 </script>
 
 <template>
-  <MdmPage
-    description="多级类目不设层级上限，按需逐层新增。类目树结构与末级变更需审批，不以层级数判定。原子分类归挂在多级类目之下。维护归属与命名规则待详设评审确认。"
-    title="类目设置"
-  >
+  <MdmPage title="类目设置">
     <Space class="mb-3" wrap>
       <Input
         v-model:value="keyword"
         allow-clear
         placeholder="分类名称"
         style="width: 180px"
+      />
+      <Select
+        v-model:value="level"
+        :options="levelOptions"
+        style="width: 150px"
       />
       <Select
         v-model:value="status"
@@ -225,52 +262,58 @@ function remove(code: string) {
         style="width: 140px"
       />
       <Button @click="reset">重置</Button>
-      <Button type="primary" @click="openCreate">添加非产研分类</Button>
+      <Button v-if="!locked" type="primary" @click="openCreate">
+        添加非产研分类
+      </Button>
     </Space>
-    <Table :data-source="tree" :pagination="false" row-key="code">
-      <Table.Column data-index="name" title="分类名称" />
-      <Table.Column data-index="tag" title="分类标签" width="160">
-        <template #default="{ record }">
-          {{ record.tag || '—' }}
-        </template>
-      </Table.Column>
-      <Table.Column title="分类等级" width="120">
-        <template #default="{ record }">
-          {{ levelText(record.level) }}
-        </template>
-      </Table.Column>
-      <Table.Column title="状态" width="120">
-        <template #default="{ record }">
-          <Tag :color="record.status === 'active' ? 'success' : 'default'">
-            {{ record.status === 'active' ? '已生效' : '未生效' }}
-          </Tag>
-        </template>
-      </Table.Column>
-      <Table.Column title="操作" width="240">
-        <template #default="{ record }">
-          <Button
-            v-if="record.source === 'rd'"
-            type="link"
-            @click="openDetail(record)"
-          >
-            详情
-          </Button>
-          <template v-else>
-            <Button type="link" @click="openChild(record)">新增子级</Button>
-            <Button type="link" @click="openEdit(record)">编辑</Button>
-            <Popconfirm title="删除该分类？" @confirm="remove(record.code)">
-              <Button danger type="link">删除</Button>
-            </Popconfirm>
-          </template>
-        </template>
-      </Table.Column>
-    </Table>
+    <MdmQuery :columns="queryColumns" :rows="tree">
+      <template #default="{ rows: shown }">
+        <Table :data-source="shown" :pagination="false" row-key="code">
+          <Table.Column data-index="name" title="分类名称" />
+          <Table.Column data-index="tag" title="分类标签" width="160">
+            <template #default="{ record }">
+              {{ record.tag || '—' }}
+            </template>
+          </Table.Column>
+          <Table.Column title="分类等级" width="120">
+            <template #default="{ record }">
+              {{ levelText(record.level) }}
+            </template>
+          </Table.Column>
+          <Table.Column title="状态" width="120">
+            <template #default="{ record }">
+              <Tag :color="record.status === 'active' ? 'success' : 'default'">
+                {{
+                  store.enumLabel('recordStatus', record.status, record.status)
+                }}
+              </Tag>
+            </template>
+          </Table.Column>
+          <Table.Column title="操作" width="240">
+            <template #default="{ record }">
+              <Button
+                v-if="record.source === 'rd'"
+                type="link"
+                @click="openDetail(record)"
+              >
+                详情
+              </Button>
+              <template v-else-if="!locked">
+                <Button type="link" @click="openChild(record)">新增子级</Button>
+                <Button type="link" @click="openEdit(record)">编辑</Button>
+                <Popconfirm title="删除该分类？" @confirm="remove(record.code)">
+                  <Button danger type="link">删除</Button>
+                </Popconfirm>
+              </template>
+            </template>
+          </Table.Column>
+        </Table>
+      </template>
+    </MdmQuery>
     <Modal
       v-model:open="open"
       :footer="readOnly ? null : undefined"
-      :title="
-        readOnly ? '分类详情' : isNew ? '添加非产研分类' : '编辑非产研分类'
-      "
+      :title="modalTitle()"
       @ok="save"
     >
       <FormItem label="分类名称" required>

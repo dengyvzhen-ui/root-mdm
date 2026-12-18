@@ -16,8 +16,13 @@ import {
 import { useMdmStore } from '#/mdm/store';
 
 import MdmPage from '../components/MdmPage.vue';
+import MdmQuery from '../components/MdmQuery.vue';
+import { usePager } from '../components/use-pager';
 
 const store = useMdmStore();
+const packagePage = usePager();
+const substitutePage = usePager();
+const comboPage = usePager();
 const open = ref(false);
 const form = reactive({
   comboSkuCode: '',
@@ -30,6 +35,8 @@ const form = reactive({
   spec: '彩盒 1 台',
   substituteCode: 'PSKU-PUMP-PK',
 });
+
+const kindOptions = computed(() => store.enumOptions('relationKind'));
 
 const skuOptions = computed(() =>
   store.db.productSkus
@@ -49,60 +56,90 @@ function submit() {
 </script>
 
 <template>
-  <MdmPage
-    description="供货、包装、替代、组合都用关联表承载。多对多不写进分隔串或 JSON。新增关系走审批。"
-    title="包装、替代与组合"
-  >
+  <MdmPage title="包装、替代与组合">
     <Button class="mb-3" type="primary" @click="open = true">新增关系</Button>
     <div class="grid gap-4">
       <Card title="包装">
-        <Table
-          :data-source="store.db.packages"
-          :pagination="false"
-          row-key="id"
-          size="small"
+        <MdmQuery
+          :columns="[
+            { key: 'productSkuCode', label: '产品 SKU' },
+            { key: 'level', label: '层级' },
+            { key: 'spec', label: '规格' },
+            { key: 'inheritedFrom', label: '继承自' },
+          ]"
+          :reset-page="packagePage.resetPage"
+          :rows="store.db.packages"
         >
-          <Table.Column data-index="productSkuCode" title="产品 SKU" />
-          <Table.Column data-index="level" title="层级" />
-          <Table.Column data-index="spec" title="规格" />
-          <Table.Column data-index="inheritedFrom" title="继承自" />
-        </Table>
+          <template #default="{ rows: shown }">
+            <Table
+              :data-source="shown"
+              :pagination="packagePage.pager"
+              row-key="id"
+              size="small"
+              @change="packagePage.onPage"
+            >
+              <Table.Column data-index="productSkuCode" title="产品 SKU" />
+              <Table.Column data-index="level" title="层级" />
+              <Table.Column data-index="spec" title="规格" />
+              <Table.Column data-index="inheritedFrom" title="继承自" />
+            </Table>
+          </template>
+        </MdmQuery>
       </Card>
       <Card title="替代">
-        <Table
-          :data-source="store.db.substitutes"
-          :pagination="false"
-          row-key="id"
-          size="small"
+        <MdmQuery
+          :columns="[
+            { key: 'productSkuCode', label: '产品 SKU' },
+            { key: 'substituteCode', label: '替代 SKU' },
+            { key: 'reason', label: '原因' },
+          ]"
+          :reset-page="substitutePage.resetPage"
+          :rows="store.db.substitutes"
         >
-          <Table.Column data-index="productSkuCode" title="产品 SKU" />
-          <Table.Column data-index="substituteCode" title="替代 SKU" />
-          <Table.Column data-index="reason" title="原因" />
-        </Table>
+          <template #default="{ rows: shown }">
+            <Table
+              :data-source="shown"
+              :pagination="substitutePage.pager"
+              row-key="id"
+              size="small"
+              @change="substitutePage.onPage"
+            >
+              <Table.Column data-index="productSkuCode" title="产品 SKU" />
+              <Table.Column data-index="substituteCode" title="替代 SKU" />
+              <Table.Column data-index="reason" title="原因" />
+            </Table>
+          </template>
+        </MdmQuery>
       </Card>
       <Card title="组合">
-        <Table
-          :data-source="store.db.combos"
-          :pagination="false"
-          row-key="id"
-          size="small"
+        <MdmQuery
+          :columns="[
+            { key: 'comboSkuCode', label: '组合 SKU' },
+            { key: 'partSkuCode', label: '组件' },
+            { key: 'qty', label: '数量' },
+          ]"
+          :reset-page="comboPage.resetPage"
+          :rows="store.db.combos"
         >
-          <Table.Column data-index="comboSkuCode" title="组合 SKU" />
-          <Table.Column data-index="partSkuCode" title="组件" />
-          <Table.Column data-index="qty" title="数量" />
-        </Table>
+          <template #default="{ rows: shown }">
+            <Table
+              :data-source="shown"
+              :pagination="comboPage.pager"
+              row-key="id"
+              size="small"
+              @change="comboPage.onPage"
+            >
+              <Table.Column data-index="comboSkuCode" title="组合 SKU" />
+              <Table.Column data-index="partSkuCode" title="组件" />
+              <Table.Column data-index="qty" title="数量" />
+            </Table>
+          </template>
+        </MdmQuery>
       </Card>
     </div>
     <Modal v-model:open="open" title="新增关系" @ok="submit">
       <FormItem label="关系类型">
-        <Select
-          v-model:value="form.kind"
-          :options="[
-            { label: '包装', value: 'package' },
-            { label: '替代', value: 'substitute' },
-            { label: '组合', value: 'combo' },
-          ]"
-        />
+        <Select v-model:value="form.kind" :options="kindOptions" />
       </FormItem>
       <FormItem label="产品 SKU">
         <Select v-model:value="form.productSkuCode" :options="skuOptions" />

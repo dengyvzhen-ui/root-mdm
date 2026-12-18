@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { AliasType } from '#/mdm/types';
 
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 
 import {
   Button,
@@ -15,22 +15,37 @@ import {
   Tag,
 } from 'ant-design-vue';
 
-import { ALIAS_LABEL } from '#/mdm/constants';
 import { useMdmStore } from '#/mdm/store';
 
 import MdmPage from '../components/MdmPage.vue';
+import MdmQuery from '../components/MdmQuery.vue';
+import { usePager } from '../components/use-pager';
 
 const store = useMdmStore();
+const { onPage, pager, resetPage } = usePager();
 const probe = ref('HIS-PUMP-2019');
 const probeText = ref('');
 const aliasCode = ref('');
 const aliasType = ref<AliasType>('history');
 const masterCode = ref('PSKU-PUMP-WH');
 
-const typeOptions = Object.entries(ALIAS_LABEL).map(([value, label]) => ({
-  label,
-  value,
-}));
+const typeOptions = computed(() => store.enumOptions('aliasType'));
+
+const rows = computed(() =>
+  (Array.isArray(store.db.aliases) ? store.db.aliases : []).map((item) => ({
+    aliasCode: item.aliasCode,
+    masterCode: item.masterCode,
+    masterType: item.masterType,
+    typeText: store.enumLabel('aliasType', item.aliasType, item.aliasType),
+  })),
+);
+
+const queryColumns = [
+  { key: 'aliasCode', label: '别名' },
+  { key: 'typeText', label: '类型' },
+  { key: 'masterCode', label: '主码' },
+  { key: 'masterType', label: '主码类型' },
+];
 
 function resolve() {
   const result = store.recordQuery(probe.value);
@@ -39,7 +54,7 @@ function resolve() {
     return;
   }
   if (result.via === 'alias') {
-    probeText.value = `${ALIAS_LABEL[result.alias?.aliasType || ''] || '别名'} ${result.alias?.aliasCode} → ${result.alias?.masterCode}`;
+    probeText.value = `${store.enumLabel('aliasType', result.alias?.aliasType || '', '别名')} ${result.alias?.aliasCode} → ${result.alias?.masterCode}`;
     return;
   }
   probeText.value = `主码 ${result.master?.code}`;
@@ -61,10 +76,7 @@ function submit() {
 </script>
 
 <template>
-  <MdmPage
-    description="渠道码、历史码、平台码、PLM 码都只做别名。任何报文都可以反解到唯一主码，别名不会写进主码字段。"
-    title="别名反解"
-  >
+  <MdmPage title="别名反解">
     <div class="mb-4 grid gap-4 md:grid-cols-2">
       <Card title="反解">
         <Space>
@@ -86,19 +98,24 @@ function submit() {
         <Button type="primary" @click="submit">提交审批</Button>
       </Card>
     </div>
-    <Table
-      :data-source="store.db.aliases"
-      :pagination="{ pageSize: 8 }"
-      row-key="aliasCode"
-    >
-      <Table.Column data-index="aliasCode" title="别名" />
-      <Table.Column title="类型" width="120">
-        <template #default="{ record }">
-          <Tag>{{ ALIAS_LABEL[record.aliasType] }}</Tag>
-        </template>
-      </Table.Column>
-      <Table.Column data-index="masterCode" title="主码" />
-      <Table.Column data-index="masterType" title="主码类型" width="140" />
-    </Table>
+    <MdmQuery :columns="queryColumns" :reset-page="resetPage" :rows="rows">
+      <template #default="{ rows: shown }">
+        <Table
+          :data-source="shown"
+          :pagination="pager"
+          row-key="aliasCode"
+          @change="onPage"
+        >
+          <Table.Column data-index="aliasCode" title="别名" />
+          <Table.Column title="类型" width="120">
+            <template #default="{ record }">
+              <Tag>{{ record.typeText }}</Tag>
+            </template>
+          </Table.Column>
+          <Table.Column data-index="masterCode" title="主码" />
+          <Table.Column data-index="masterType" title="主码类型" width="140" />
+        </Table>
+      </template>
+    </MdmQuery>
   </MdmPage>
 </template>

@@ -13,6 +13,16 @@ const routes: RouteRecordRaw[] = [
     path: '/mdm/workbench',
   },
   {
+    component: () => import('#/views/mdm/dashboard/index.vue'),
+    meta: {
+      icon: 'lucide:chart-column',
+      order: -19,
+      title: 'mdm.menu.dashboard',
+    },
+    name: 'MdmDashboard',
+    path: '/mdm/dashboard',
+  },
+  {
     meta: {
       icon: 'lucide:library',
       order: -18,
@@ -63,6 +73,18 @@ const routes: RouteRecordRaw[] = [
         meta: { icon: 'lucide:list', title: 'mdm.menu.fieldElement' },
         name: 'MdmFieldElement',
         path: '/mdm/basic/fields',
+      },
+      {
+        component: () => import('#/views/mdm/basic/tags.vue'),
+        meta: { icon: 'lucide:tags', title: 'mdm.menu.tags' },
+        name: 'MdmTags',
+        path: '/mdm/basic/tags',
+      },
+      {
+        component: () => import('#/views/mdm/basic/enums.vue'),
+        meta: { icon: 'lucide:list-tree', title: 'mdm.menu.enums' },
+        name: 'MdmEnums',
+        path: '/mdm/basic/enums',
       },
       {
         component: () => import('#/views/mdm/basic/field-template.vue'),
@@ -150,7 +172,11 @@ const routes: RouteRecordRaw[] = [
       },
       {
         component: () => import('#/views/mdm/product/wizard.vue'),
-        meta: { icon: 'lucide:plus-square', title: 'mdm.menu.wizard' },
+        meta: {
+          createKind: 'product',
+          icon: 'lucide:plus-square',
+          title: 'mdm.menu.wizard',
+        },
         name: 'MdmWizard',
         path: '/mdm/product/wizard',
       },
@@ -208,9 +234,78 @@ const routes: RouteRecordRaw[] = [
       },
       {
         component: () => import('#/views/mdm/product/dedupe.vue'),
-        meta: { icon: 'lucide:scan-search', title: 'mdm.menu.dedupe' },
+        meta: {
+          hideInMenu: true,
+          icon: 'lucide:scan-search',
+          title: 'mdm.menu.dedupe',
+        },
         name: 'MdmDedupe',
         path: '/mdm/product/dedupe',
+      },
+      {
+        meta: { icon: 'lucide:library', title: 'mdm.menu.productBasic' },
+        name: 'MdmProductBasic',
+        path: '/mdm/product/basic',
+        children: [
+          {
+            component: () => import('#/views/mdm/basic/scoped-tree.vue'),
+            meta: { icon: 'lucide:folder-tree', title: 'mdm.menu.typeManage' },
+            name: 'MdmProductTypeTree',
+            path: '/mdm/product/basic/type',
+          },
+          {
+            component: () => import('#/views/mdm/basic/scoped-tree.vue'),
+            meta: { icon: 'lucide:folders', title: 'mdm.menu.classManage' },
+            name: 'MdmProductClassTree',
+            path: '/mdm/product/basic/class',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    meta: {
+      icon: 'lucide:boxes',
+      order: -15,
+      title: 'mdm.menu.material',
+    },
+    name: 'MdmMaterial',
+    path: '/mdm/material',
+    children: [
+      {
+        component: () => import('#/views/mdm/product/wizard.vue'),
+        meta: {
+          createKind: 'material',
+          icon: 'lucide:plus-square',
+          title: 'mdm.menu.materialCreate',
+        },
+        name: 'MdmMaterialCreate',
+        path: '/mdm/material/create',
+      },
+      {
+        component: () => import('#/views/mdm/material/list.vue'),
+        meta: { icon: 'lucide:list', title: 'mdm.menu.materialList' },
+        name: 'MdmMaterialList',
+        path: '/mdm/material/list',
+      },
+      {
+        meta: { icon: 'lucide:library', title: 'mdm.menu.materialBasic' },
+        name: 'MdmMaterialBasic',
+        path: '/mdm/material/basic',
+        children: [
+          {
+            component: () => import('#/views/mdm/basic/scoped-tree.vue'),
+            meta: { icon: 'lucide:folder-tree', title: 'mdm.menu.typeManage' },
+            name: 'MdmMaterialTypeTree',
+            path: '/mdm/material/basic/type',
+          },
+          {
+            component: () => import('#/views/mdm/basic/scoped-tree.vue'),
+            meta: { icon: 'lucide:folders', title: 'mdm.menu.classManage' },
+            name: 'MdmMaterialClassTree',
+            path: '/mdm/material/basic/class',
+          },
+        ],
       },
     ],
   },
@@ -289,9 +384,19 @@ const routes: RouteRecordRaw[] = [
       },
       {
         component: () => import('#/views/mdm/sync/tasks.vue'),
-        meta: { icon: 'lucide:receipt', title: 'mdm.menu.receipt' },
+        meta: {
+          hideInMenu: true,
+          icon: 'lucide:receipt',
+          title: 'mdm.menu.receipt',
+        },
         name: 'MdmReceipt',
         path: '/mdm/sync/receipt',
+      },
+      {
+        component: () => import('#/views/mdm/sync/sla.vue'),
+        meta: { icon: 'lucide:timer', title: 'mdm.menu.sla' },
+        name: 'MdmSla',
+        path: '/mdm/sync/sla',
       },
     ],
   },
@@ -311,8 +416,26 @@ const routes: RouteRecordRaw[] = [
         path: '/mdm/service/console',
       },
       {
+        component: () => import('#/views/mdm/service/dedupe.vue'),
+        meta: { icon: 'lucide:scan-search', title: 'mdm.menu.dedupe' },
+        name: 'MdmServiceDedupe',
+        path: '/mdm/service/dedupe',
+      },
+      {
+        component: () => import('#/views/mdm/service/rational.vue'),
+        meta: { icon: 'lucide:list-checks', title: 'mdm.menu.rational' },
+        name: 'MdmRational',
+        path: '/mdm/service/rational',
+      },
+      {
+        component: () => import('#/views/mdm/service/quality.vue'),
+        meta: { icon: 'lucide:shield-check', title: 'mdm.menu.quality' },
+        name: 'MdmQuality',
+        path: '/mdm/service/quality',
+      },
+      {
         component: () => import('#/views/mdm/ai/index.vue'),
-        meta: { icon: 'lucide:bot', title: 'mdm.menu.ai' },
+        meta: { hideInMenu: true, icon: 'lucide:bot', title: 'mdm.menu.ai' },
         name: 'MdmAi',
         path: '/mdm/service/ai',
       },
@@ -327,6 +450,23 @@ const routes: RouteRecordRaw[] = [
     },
     name: 'MdmAudit',
     path: '/mdm/audit',
+  },
+  {
+    meta: {
+      icon: 'lucide:settings',
+      order: -4,
+      title: 'mdm.menu.settings',
+    },
+    name: 'MdmSettings',
+    path: '/mdm/settings',
+    children: [
+      {
+        component: () => import('#/views/mdm/settings/menus.vue'),
+        meta: { icon: 'lucide:menu', title: 'mdm.menu.menuAccess' },
+        name: 'MdmMenuAccess',
+        path: '/mdm/settings/menus',
+      },
+    ],
   },
 ];
 

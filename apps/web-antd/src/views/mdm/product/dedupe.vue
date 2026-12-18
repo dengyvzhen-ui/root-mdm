@@ -21,10 +21,7 @@ function scan() {
 </script>
 
 <template>
-  <MdmPage
-    description="权威主档之间的重复计入重复主档数。草稿和别名只形成查重建议，确认后才进入变更，不会直接改主档。"
-    title="智能查重"
-  >
+  <MdmPage title="智能查重">
     <Space class="mb-3">
       <Tag :color="report.groups.length === 0 ? 'green' : 'red'">
         重复主档组 {{ report.groups.length }}

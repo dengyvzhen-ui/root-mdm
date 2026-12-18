@@ -22,8 +22,12 @@ import {
 import { useMdmStore } from '#/mdm/store';
 
 import MdmPage from '../components/MdmPage.vue';
+import MdmQuery from '../components/MdmQuery.vue';
+import { usePager } from '../components/use-pager';
 
 const store = useMdmStore();
+const unitPage = usePager();
+const convPage = usePager();
 const active = ref('units');
 
 const unitRows = computed(() => store.db.units);
@@ -141,99 +145,119 @@ function removeConv(code: string) {
 </script>
 
 <template>
-  <MdmPage
-    description="计量单位在域内唯一，供应链 SKU 只存单位编码。单位转换页维护单位之间的换算关系，中心只保存一套基本单位与换算，采购单位数量留在下游单据。"
-    title="计量单位"
-  >
+  <MdmPage title="计量单位">
     <Tabs v-model:active-key="active">
       <Tabs.TabPane key="units" tab="计量单位">
         <div class="mb-3">
           <Button type="primary" @click="createUnit">新增单位</Button>
         </div>
-        <Table
-          :data-source="unitRows"
-          :pagination="{ pageSize: 8 }"
-          row-key="code"
+        <MdmQuery
+          :columns="[
+            { key: 'code', label: '编码' },
+            { key: 'name', label: '名称' },
+            { key: 'extra', label: '符号' },
+          ]"
+          :reset-page="unitPage.resetPage"
+          :rows="unitRows"
         >
-          <Table.Column data-index="code" title="编码" width="160" />
-          <Table.Column data-index="name" title="名称" />
-          <Table.Column data-index="extra" title="符号" />
-          <Table.Column data-index="enabled" title="状态" width="100">
-            <template #default="{ record }">
-              <Tag :color="record.enabled ? 'green' : 'default'">
-                {{ record.enabled ? '启用' : '停用' }}
-              </Tag>
-            </template>
-          </Table.Column>
-          <Table.Column title="操作" width="160">
-            <template #default="{ record }">
-              <Space>
-                <Button type="link" @click="editUnit(record)">编辑</Button>
-                <Popconfirm
-                  title="删除这条单位？"
-                  @confirm="removeUnit(record.code)"
-                >
-                  <Button danger type="link">删除</Button>
-                </Popconfirm>
-              </Space>
-            </template>
-          </Table.Column>
-        </Table>
+          <template #default="{ rows: shown }">
+            <Table
+              :data-source="shown"
+              :pagination="unitPage.pager"
+              row-key="code"
+              @change="unitPage.onPage"
+            >
+              <Table.Column data-index="code" title="编码" width="160" />
+              <Table.Column data-index="name" title="名称" />
+              <Table.Column data-index="extra" title="符号" />
+              <Table.Column data-index="enabled" title="状态" width="100">
+                <template #default="{ record }">
+                  <Tag :color="record.enabled ? 'green' : 'default'">
+                    {{ record.enabled ? '启用' : '停用' }}
+                  </Tag>
+                </template>
+              </Table.Column>
+              <Table.Column title="操作" width="160">
+                <template #default="{ record }">
+                  <Space>
+                    <Button type="link" @click="editUnit(record)">编辑</Button>
+                    <Popconfirm
+                      title="删除这条单位？"
+                      @confirm="removeUnit(record.code)"
+                    >
+                      <Button danger type="link">删除</Button>
+                    </Popconfirm>
+                  </Space>
+                </template>
+              </Table.Column>
+            </Table>
+          </template>
+        </MdmQuery>
       </Tabs.TabPane>
       <Tabs.TabPane key="conv" tab="单位转换">
         <div class="mb-3 flex items-center justify-between">
           <Button type="primary" @click="createConv">新增换算</Button>
-          <span class="text-xs text-gray-500">
-            换算关系按「1 源单位 = N 目标单位」维护，例如 1 箱 = 12 件
-          </span>
         </div>
-        <Table
-          :data-source="convRows"
-          :pagination="{ pageSize: 8 }"
-          row-key="code"
+        <MdmQuery
+          :columns="[
+            { key: 'code', label: '换算编码' },
+            { key: 'fromCode', label: '源单位' },
+            { key: 'toCode', label: '目标单位' },
+          ]"
+          :reset-page="convPage.resetPage"
+          :rows="convRows"
         >
-          <Table.Column data-index="code" title="换算编码" width="120" />
-          <Table.Column title="换算关系" width="220">
-            <template #default="{ record }">
-              <Tag color="blue">
-                1 {{ unitName(record.fromCode) }} = {{ record.ratio }}
-                {{ unitName(record.toCode) }}
-              </Tag>
-            </template>
-          </Table.Column>
-          <Table.Column data-index="fromCode" title="源单位" width="110">
-            <template #default="{ record }">
-              {{ unitName(record.fromCode) }}（{{ record.fromCode }}）
-            </template>
-          </Table.Column>
-          <Table.Column data-index="toCode" title="目标单位" width="110">
-            <template #default="{ record }">
-              {{ unitName(record.toCode) }}（{{ record.toCode }}）
-            </template>
-          </Table.Column>
-          <Table.Column data-index="ratio" title="换算率" width="90" />
-          <Table.Column data-index="remark" title="说明" />
-          <Table.Column data-index="enabled" title="状态" width="90">
-            <template #default="{ record }">
-              <Tag :color="record.enabled ? 'green' : 'default'">
-                {{ record.enabled ? '启用' : '停用' }}
-              </Tag>
-            </template>
-          </Table.Column>
-          <Table.Column title="操作" width="160">
-            <template #default="{ record }">
-              <Space>
-                <Button type="link" @click="editConv(record)">编辑</Button>
-                <Popconfirm
-                  title="删除这条换算关系？"
-                  @confirm="removeConv(record.code)"
-                >
-                  <Button danger type="link">删除</Button>
-                </Popconfirm>
-              </Space>
-            </template>
-          </Table.Column>
-        </Table>
+          <template #default="{ rows: shown }">
+            <Table
+              :data-source="shown"
+              :pagination="convPage.pager"
+              row-key="code"
+              @change="convPage.onPage"
+            >
+              <Table.Column data-index="code" title="换算编码" width="120" />
+              <Table.Column title="换算关系" width="220">
+                <template #default="{ record }">
+                  <Tag color="blue">
+                    1 {{ unitName(record.fromCode) }} = {{ record.ratio }}
+                    {{ unitName(record.toCode) }}
+                  </Tag>
+                </template>
+              </Table.Column>
+              <Table.Column data-index="fromCode" title="源单位" width="110">
+                <template #default="{ record }">
+                  {{ unitName(record.fromCode) }}（{{ record.fromCode }}）
+                </template>
+              </Table.Column>
+              <Table.Column data-index="toCode" title="目标单位" width="110">
+                <template #default="{ record }">
+                  {{ unitName(record.toCode) }}（{{ record.toCode }}）
+                </template>
+              </Table.Column>
+              <Table.Column data-index="ratio" title="换算率" width="90" />
+              <Table.Column data-index="remark" title="说明" />
+              <Table.Column data-index="enabled" title="状态" width="90">
+                <template #default="{ record }">
+                  <Tag :color="record.enabled ? 'green' : 'default'">
+                    {{ record.enabled ? '启用' : '停用' }}
+                  </Tag>
+                </template>
+              </Table.Column>
+              <Table.Column title="操作" width="160">
+                <template #default="{ record }">
+                  <Space>
+                    <Button type="link" @click="editConv(record)">编辑</Button>
+                    <Popconfirm
+                      title="删除这条换算关系？"
+                      @confirm="removeConv(record.code)"
+                    >
+                      <Button danger type="link">删除</Button>
+                    </Popconfirm>
+                  </Space>
+                </template>
+              </Table.Column>
+            </Table>
+          </template>
+        </MdmQuery>
       </Tabs.TabPane>
     </Tabs>
 

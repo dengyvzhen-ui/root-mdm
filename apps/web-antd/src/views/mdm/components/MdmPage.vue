@@ -1,17 +1,15 @@
 <script lang="ts" setup>
 import { Page } from '@vben/common-ui';
 
-import ActorBar from './ActorBar.vue';
+defineOptions({ inheritAttrs: false });
 
 defineProps<{
-  description?: string;
   title: string;
 }>();
 </script>
 
 <template>
-  <Page :description="description" :title="title">
-    <ActorBar />
+  <Page :title="title">
     <slot></slot>
   </Page>
 </template>

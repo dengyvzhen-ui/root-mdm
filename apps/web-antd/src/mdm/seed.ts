@@ -10,6 +10,7 @@ import type {
   WorkOrder,
 } from './types';
 
+import { basicNodeSeed, materialSeed } from './basic-tree';
 import {
   buildFieldDefs,
   categorySeed,
@@ -18,7 +19,15 @@ import {
   templateSeed,
 } from './catalog';
 import { SCHEMA_VERSION } from './constants';
+import { enumSeed } from './enums';
 import { centerLifecycleSeed, domainLifeSeed } from './lifecycle-config';
+import {
+  dispatchRuleSeed,
+  qualityRuleSeed,
+  slaReasonSeed,
+  slaRuleSeed,
+  tagSeed,
+} from './phase';
 import { shiftHours } from './rules';
 import { PRODUCT_TYPE_SEED } from './sku-template';
 
@@ -68,14 +77,16 @@ function paneOrder(
     finishedAt: done ? ago(Math.max(hours - 4, 1)) : '',
     id,
     kind: 'supplement',
-    logs: [
-      {
-        action: done ? '补充完成' : '按页签拆补充单',
-        actor: '系统',
-        at: ago(hours),
-        remark: '基本信息不建补充单',
-      },
-    ],
+    logs: done
+      ? [
+          {
+            action: '补充完成',
+            actor: '系统',
+            at: ago(Math.max(hours - 4, 1)),
+            remark: '',
+          },
+        ]
+      : [],
     onTime: done ? true : null,
     originDueAt: later(24),
     paneKey,
@@ -1316,8 +1327,18 @@ export function createSeed(): Database {
     ),
   ];
 
+  const classes = productClassSeed().map((item) => ({
+    ...item,
+    createdAt: ago(48),
+  }));
+  const types = categorySeed().map((item) => ({
+    ...item,
+    createdAt: ago(48),
+  }));
+
   return {
     aliases,
+    basicNodes: basicNodeSeed(classes, types),
     attributes: [
       {
         code: 'ATTR-MAT',
@@ -1452,6 +1473,7 @@ export function createSeed(): Database {
       ...item,
       createdAt: ago(48),
     })),
+    hiddenMenus: [],
     fieldTemplates: templateSeed().map((item) => ({
       ...item,
       createdAt: ago(72),
@@ -1536,6 +1558,7 @@ export function createSeed(): Database {
       },
     ],
     logs,
+    materials: materialSeed(ago(12)),
     mskus: [
       {
         authoritative: true,
@@ -1652,19 +1675,26 @@ export function createSeed(): Database {
     ],
     centerLifecycles: centerLifecycleSeed(),
     domainLifeStatuses: domainLifeSeed(ago(6)),
-    productClasses: productClassSeed().map((item) => ({
-      ...item,
-      createdAt: ago(48),
-    })),
+    dispatchRules: dispatchRuleSeed(),
+    enums: enumSeed(),
+    statusRules: [],
+    statusRulesReady: false,
+    productClasses: classes,
     productSkus,
     productTypes: PRODUCT_TYPE_SEED.map((item) => ({
       ...item,
       createdAt: ago(48),
     })),
-    skuCategories: categorySeed().map((item) => ({
-      ...item,
-      createdAt: ago(48),
-    })),
+    publishPolicy: {
+      intervalMinutes: 60,
+      lastRunAt: '',
+      manual: true,
+      scheduled: false,
+    },
+    qualityRules: qualityRuleSeed(),
+    skuCategories: types,
+    slaReasons: slaReasonSeed(),
+    slaRules: slaRuleSeed(),
     schema: SCHEMA_VERSION,
     seq: {
       AI: 4,
@@ -1694,6 +1724,8 @@ export function createSeed(): Database {
       },
     ],
     spus,
+    tagBinds: [],
+    tagDefs: tagSeed(),
     substitutes: [
       {
         id: 'REL-0001',

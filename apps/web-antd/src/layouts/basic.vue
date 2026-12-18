@@ -1,7 +1,9 @@
 <script lang="ts" setup>
+import type { RouteRecordRaw } from 'vue-router';
+
 import type { NotificationItem } from '@vben/layouts';
 
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { AuthenticationLoginExpiredModal } from '@vben/common-ui';
@@ -16,14 +18,34 @@ import {
 } from '@vben/layouts';
 import { preferences, usePreferences } from '@vben/preferences';
 import { useAccessStore, useUserStore } from '@vben/stores';
-import { openWindow } from '@vben/utils';
+import { generateMenus, openWindow } from '@vben/utils';
 
 import { $t } from '#/locales';
+import { ensureMasterData } from '#/mdm/basic-tree';
+import { ensureLifeConfig } from '#/mdm/lifecycle-config';
+import { ensurePhase } from '#/mdm/phase';
 import { useMdmStore } from '#/mdm/store';
 import { useAuthStore } from '#/store';
 import LoginForm from '#/views/_core/authentication/login.vue';
+import ActorBar from '#/views/mdm/components/ActorBar.vue';
 
 const mdmStore = useMdmStore();
+ensureLifeConfig(mdmStore.db);
+ensureMasterData(mdmStore.db);
+ensurePhase(mdmStore.db);
+let publishTimer = 0;
+onMounted(() => {
+  publishTimer = window.setInterval(() => {
+    mdmStore.runScheduledPublish(false);
+    mdmStore.scanSuggestions();
+    mdmStore.scanQuality();
+  }, 60_000);
+  mdmStore.scanSuggestions();
+  mdmStore.scanQuality();
+});
+onUnmounted(() => {
+  window.clearInterval(publishTimer);
+});
 const hiddenNoticeIds = ref<string[]>([]);
 const notifications = computed<NotificationItem[]>(() =>
   mdmStore.headerNotices
@@ -47,6 +69,46 @@ const { destroyWatermark, updateWatermark } = useWatermark();
 const { isDark } = usePreferences();
 const showDot = computed(() =>
   notifications.value.some((item) => !item.isRead),
+);
+
+function overlayHidden(
+  routes: RouteRecordRaw[],
+  hidden: Set<string>,
+): RouteRecordRaw[] {
+  return routes.map((route) => {
+    const hiddenHere =
+      Boolean(route.meta?.hideInMenu) || hidden.has(route.path);
+    const next = {
+      ...route,
+      meta: {
+        ...route.meta,
+        hideInMenu: hiddenHere,
+      },
+    } as RouteRecordRaw;
+    if (route.children) {
+      return {
+        ...next,
+        children: overlayHidden(route.children, hidden),
+      };
+    }
+    return next;
+  });
+}
+
+const hiddenMenuKey = computed(() => (mdmStore.db.hiddenMenus ?? []).join('|'));
+
+watch(
+  [() => accessStore.isAccessChecked, hiddenMenuKey],
+  () => {
+    if (!accessStore.isAccessChecked || accessStore.accessRoutes.length === 0) {
+      return;
+    }
+    const hidden = new Set(mdmStore.db.hiddenMenus);
+    accessStore.setAccessMenus(
+      generateMenus(overlayHidden(accessStore.accessRoutes, hidden), router),
+    );
+  },
+  { immediate: true },
 );
 
 const menus = computed(() => [
@@ -186,6 +248,9 @@ watch(
 
 <template>
   <BasicLayout @clear-preferences-and-logout="handleLogout">
+    <template #header-right-200>
+      <ActorBar />
+    </template>
     <template #user-dropdown>
       <UserDropdown
         :avatar

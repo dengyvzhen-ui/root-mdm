@@ -3,6 +3,9 @@ import type {
   AliasRecord,
   AliasType,
   ApprovalNode,
+  BasicKind,
+  BasicNode,
+  BasicScope,
   ChangeOrder,
   ChangePayload,
   ChangeType,
@@ -10,9 +13,9 @@ import type {
   ComboLine,
   DistTask,
   Domain,
+  FieldDef,
   FlowNodeTemplate,
   Governance,
-  Lifecycle,
   LifeSystem,
   Msku,
   NonRdForm,
@@ -20,6 +23,7 @@ import type {
   ProductClass,
   ProductSku,
   ProductType,
+  PublishPolicy,
   RefItem,
   RefKind,
   Spu,
@@ -33,6 +37,7 @@ import { computed, ref, watch } from 'vue';
 
 import { defineStore } from 'pinia';
 
+import { ensureMasterData } from './basic-tree';
 import { snapshotOf } from './catalog';
 import {
   actorById,
@@ -41,7 +46,9 @@ import {
   DOMAIN_LABEL,
   SCHEMA_VERSION,
 } from './constants';
+import { enumLabelOf, enumOptionsOf } from './enums';
 import { ensureLifeConfig, LIFE_CATALOG } from './lifecycle-config';
+import { ensurePhase, matchSlaRule, similarName, violates } from './phase';
 import {
   controlOf,
   fmt,
@@ -55,7 +62,13 @@ import {
   slaHours,
 } from './rules';
 import { createSeed } from './seed';
-import { omitNonSaleFields, STATUS_TO_LIFECYCLE } from './sku-template';
+import {
+  omitNonSaleFields,
+  paneByKey,
+  panesFromSnapshot,
+  STATUS_TO_LIFECYCLE,
+} from './sku-template';
+import { asLifecycle, centerNameOf } from './status-flow';
 
 const DB_KEY = 'root-mdm-db-v1';
 const ACTOR_KEY = 'root-mdm-actor';
@@ -124,6 +137,8 @@ function loadDb() {
       return createSeed();
     }
     ensureLifeConfig(parsed);
+    ensureMasterData(parsed);
+    ensurePhase(parsed);
     return parsed;
   } catch {
     return createSeed();
@@ -145,6 +160,30 @@ export const useMdmStore = defineStore('root-mdm', () => {
   function actorLabel() {
     const current = actor();
     return `${current.name}/${current.role}`;
+  }
+
+  function hoursFor(domain: Domain, kind: string) {
+    const rule = matchSlaRule(db.value.slaRules, {
+      domain,
+      escalateLevel: 0,
+      kind,
+      status: 'open',
+    });
+    if (rule) {
+      return rule.hours;
+    }
+    return slaHours(domain);
+  }
+
+  function orderOverdue(order: WorkOrder) {
+    if (order.status === 'done' || order.status === 'rejected') {
+      return false;
+    }
+    if (order.status === 'escalated' || order.escalateLevel > 0) {
+      return true;
+    }
+    const due = new Date(order.originDueAt || order.dueAt).getTime();
+    return Number.isFinite(due) && due < Date.now();
   }
 
   function nextId(prefix: string) {
@@ -288,6 +327,100 @@ export const useMdmStore = defineStore('root-mdm', () => {
     return orders.some((item) => item.status !== 'done');
   }
 
+  function productOfMaster(
+    masterCode: string,
+    masterType: DistTask['masterType'],
+  ) {
+    if (masterType === 'productSku') {
+      return db.value.productSkus.find((item) => item.code === masterCode);
+    }
+    if (masterType === 'supplySku') {
+      const supply = db.value.supplySkus.find(
+        (item) => item.code === masterCode,
+      );
+      return db.value.productSkus.find(
+        (item) => item.code === supply?.productSkuCode,
+      );
+    }
+    return undefined;
+  }
+
+  function productTagCodes(sku: ProductSku) {
+    const keys = new Set<string>();
+    const path = Array.isArray(sku.categoryPath) ? sku.categoryPath : [];
+    for (const code of path) {
+      keys.add(code);
+      keys.add(`TYP-${code}`);
+    }
+    if (sku.skuTypeCode) {
+      keys.add(sku.skuTypeCode);
+      keys.add(`TYP-${sku.skuTypeCode}`);
+    }
+    const found = new Set<string>();
+    const binds = Array.isArray(db.value.tagBinds) ? db.value.tagBinds : [];
+    for (const bind of binds) {
+      if (!keys.has(bind.targetCode)) {
+        continue;
+      }
+      for (const code of bind.tagCodes) {
+        found.add(code);
+      }
+    }
+    return found;
+  }
+
+  function mappedTargets(
+    masterCode: string,
+    masterType: DistTask['masterType'],
+  ) {
+    const sku = productOfMaster(masterCode, masterType);
+    const rules = Array.isArray(db.value.dispatchRules)
+      ? db.value.dispatchRules
+      : [];
+    if (!sku) {
+      return [];
+    }
+    const statusCode = sku.profile?.statusCode || sku.lifecycle;
+    const centers = Array.isArray(db.value.centerLifecycles)
+      ? db.value.centerLifecycles
+      : [];
+    const center = centers.find((item) => item.code === statusCode);
+    const tags = productTagCodes(sku);
+    const targets: string[] = [];
+    for (const rule of rules) {
+      if (!rule.enabled) {
+        continue;
+      }
+      const target = rule.target.trim();
+      if (!target) {
+        continue;
+      }
+      const sellable =
+        rule.when === 'sellable' &&
+        center?.allowSale === true &&
+        tags.has('forSale');
+      const purchasable =
+        rule.when === 'purchasable' &&
+        center?.allowPurchase === true &&
+        tags.has('forPurchase');
+      const physical = rule.when === 'physical' && tags.has('physical');
+      if (sellable || purchasable || physical) {
+        targets.push(target);
+      }
+    }
+    return targets;
+  }
+
+  function dispatchTargets(
+    masterCode: string,
+    masterType: DistTask['masterType'],
+  ) {
+    const mapped =
+      masterType === 'msku' ? [] : mappedTargets(masterCode, masterType);
+    const base = masterType === 'msku' ? ['电商中台'] : ['电商中台', '关务'];
+    return [...new Set([...base, ...mapped])];
+  }
+
   function distribute(
     masterCode: string,
     masterType: DistTask['masterType'],
@@ -296,8 +429,7 @@ export const useMdmStore = defineStore('root-mdm', () => {
     if (masterType === 'productSku' && downstreamBlocked(masterCode)) {
       return;
     }
-    const targets =
-      masterType === 'msku' ? ['电商中台'] : ['WMS', '电商中台', '关务'];
+    const targets = dispatchTargets(masterCode, masterType);
     for (const targetSystem of targets) {
       const idempotencyKey = `${masterCode}@v${version}->${targetSystem}`;
       if (
@@ -518,13 +650,12 @@ export const useMdmStore = defineStore('root-mdm', () => {
       return false;
     }
     if (order.payload.profile) {
+      const keptCode = sku.profile?.statusCode || sku.lifecycle;
+      const keptStatus = sku.profile?.skuStatus ?? '';
       sku.profile = { ...sku.profile, ...order.payload.profile };
-      const mapped =
-        STATUS_TO_LIFECYCLE[
-          sku.profile.skuStatus as keyof typeof STATUS_TO_LIFECYCLE
-        ];
-      if (mapped && sku.track !== 'rd') {
-        sku.lifecycle = mapped;
+      sku.profile.statusCode = keptCode;
+      if (keptStatus) {
+        sku.profile.skuStatus = keptStatus;
       }
     }
     if (order.payload.clearanceLines) {
@@ -593,17 +724,13 @@ export const useMdmStore = defineStore('root-mdm', () => {
       }
       return ok('关系已写入');
     }
-    if (order.type === 'lifecycle_non_rd') {
-      const sku = db.value.productSkus.find(
-        (item) => item.code === order.targetCode,
-      );
-      const lifecycle = order.payload.patch?.lifecycle as Lifecycle | undefined;
-      if (!sku || !lifecycle) {
+    if (order.type === 'lifecycle_non_rd' || order.type === 'status_move') {
+      const toCode = order.payload.patch?.lifecycle ?? '';
+      const target = order.payload.targetType === 'spu' ? 'spu' : 'sku';
+      if (!toCode) {
         return fail('状态变更缺少目标');
       }
-      sku.lifecycle = lifecycle;
-      bumpProduct(sku, '非产研状态审批');
-      return ok('生命周期已更新');
+      return writeStatus(target, order.targetCode, toCode, '审批通过');
     }
     if (order.type === 'ai_accept' && order.payload.action === 'reject_draft') {
       rejectCode(order.payload.skuCode || order.targetCode);
@@ -653,7 +780,7 @@ export const useMdmStore = defineStore('root-mdm', () => {
         continue;
       }
       const fields = missing.filter((item) => item.domain === domain);
-      const hours = slaHours(domain);
+      const hours = hoursFor(domain, 'missing_field');
       const due = shiftHours(hours);
       const order: WorkOrder = {
         createdAt: nowIso(),
@@ -692,6 +819,99 @@ export const useMdmStore = defineStore('root-mdm', () => {
     return ids;
   }
 
+  function templateCodeOf(sku: ProductSku) {
+    if (sku.templateCode) {
+      return sku.templateCode;
+    }
+    if (sku.skuTypeCode === 'MAT' || sku.skuTypeCode === 'MAT-ITEM') {
+      return 'TPL-MAT';
+    }
+    if (sku.track === 'non_rd') {
+      return 'TPL-NRD';
+    }
+    return 'TPL-RD';
+  }
+
+  function snapshotItems(sku: ProductSku) {
+    const nonsale = Boolean(sku.categoryPath?.includes('NSALE'));
+    let raw = sku.fieldSnapshot ?? [];
+    if (raw.length === 0) {
+      const template = db.value.fieldTemplates.find(
+        (item) => item.code === templateCodeOf(sku),
+      );
+      const version = sku.templateVersion || template?.currentVersion;
+      raw =
+        template?.versions.find((item) => item.version === version)?.snapshot ??
+        [];
+    }
+    return omitNonSaleFields(raw, nonsale);
+  }
+
+  function groupsOf(sku: ProductSku) {
+    const snapshot = snapshotItems(sku);
+    if (snapshot.length > 0) {
+      return panesFromSnapshot(snapshot);
+    }
+    const panes =
+      db.value.productTypes.find((item) => item.code === sku.skuTypeCode)
+        ?.panes ?? [];
+    return panes.flatMap((key) => {
+      const pane = paneByKey(key);
+      return pane ? [pane] : [];
+    });
+  }
+
+  function viewGaps(code: string) {
+    const sku = db.value.productSkus.find((item) => item.code === code);
+    if (!sku) {
+      return [];
+    }
+    const orders = supplementOrders(code).filter(
+      (item) => item.status !== 'rejected',
+    );
+    const rows: Array<{
+      key: string;
+      label: string;
+      missingKeys: string[];
+      orderId: string;
+      supplement: boolean;
+    }> = [];
+    for (const pane of groupsOf(sku)) {
+      const missingKeys: string[] = [];
+      const order = orders.find((item) => item.paneKey === pane.key);
+      const open = Boolean(order && order.status !== 'done');
+      if (pane.table) {
+        const empty =
+          pane.table === 'clearance'
+            ? (sku.clearanceLines?.length ?? 0) === 0
+            : (sku.comboLines?.length ?? 0) === 0;
+        if (empty && !order) {
+          missingKeys.push(pane.table);
+        }
+      } else {
+        for (const field of pane.fields) {
+          if (field.auto || !field.required) {
+            continue;
+          }
+          if (!(sku.profile?.[field.key] ?? '').trim()) {
+            missingKeys.push(field.key);
+          }
+        }
+      }
+      if (missingKeys.length === 0 && !open) {
+        continue;
+      }
+      rows.push({
+        key: pane.key,
+        label: pane.label,
+        missingKeys,
+        orderId: order?.id ?? '',
+        supplement: pane.key !== 'basic',
+      });
+    }
+    return rows;
+  }
+
   function openSupplements(sku: ProductSku) {
     const paneDomain: Record<string, Domain> = {
       battery: 'quality',
@@ -707,30 +927,12 @@ export const useMdmStore = defineStore('root-mdm', () => {
       shipping: 'supply',
       warranty: 'quality',
     };
-    const template = db.value.fieldTemplates.find(
-      (item) => item.code === 'TPL-RD',
-    );
-    const snapshot = sku.fieldSnapshot?.length
-      ? sku.fieldSnapshot
-      : (template?.versions.find(
-          (item) => item.version === template.currentVersion,
-        )?.snapshot ?? []);
-    const panes = new Map<string, { fields: typeof snapshot; label: string }>();
-    for (const item of snapshot) {
-      if (item.projectKey === 'basic') {
+    const ids: string[] = [];
+    for (const pane of groupsOf(sku)) {
+      if (pane.key === 'basic') {
         continue;
       }
-      const pane = panes.get(item.projectKey) ?? {
-        fields: [],
-        label: item.projectLabel,
-      };
-      if (!(item.table && item.key === item.projectKey)) {
-        pane.fields.push(item);
-      }
-      panes.set(item.projectKey, pane);
-    }
-    const ids: string[] = [];
-    for (const [paneKey, pane] of panes) {
+      const paneKey = pane.key;
       const exists = db.value.workOrders.some(
         (item) =>
           item.targetCode === sku.code &&
@@ -762,7 +964,7 @@ export const useMdmStore = defineStore('root-mdm', () => {
                 value: '',
               },
             ];
-      const hours = slaHours(domain);
+      const hours = hoursFor(domain, 'supplement');
       const due = shiftHours(hours);
       const order: WorkOrder = {
         createdAt: nowIso(),
@@ -773,14 +975,7 @@ export const useMdmStore = defineStore('root-mdm', () => {
         finishedAt: '',
         id: nextId('WO'),
         kind: 'supplement',
-        logs: [
-          {
-            action: '按页签拆补充单',
-            actor: '系统',
-            at: nowIso(),
-            remark: '基本信息不建补充单',
-          },
-        ],
+        logs: [],
         onTime: null,
         originDueAt: due,
         paneKey,
@@ -797,19 +992,38 @@ export const useMdmStore = defineStore('root-mdm', () => {
     return ids;
   }
 
+  const createTypes = new Set<ChangeType>(['create_non_rd', 'intake_rd']);
+
+  function blockingApproval(code: string) {
+    return db.value.changeOrders.some(
+      (item) =>
+        item.status === 'approving' &&
+        item.targetCode === code &&
+        !createTypes.has(item.type),
+    );
+  }
+
   function publishSku(code: string) {
     const sku = db.value.productSkus.find((item) => item.code === code);
     if (!sku) {
       return fail('产品 SKU 不存在');
     }
-    if (!sku.authoritative || sku.governance !== 'active') {
-      return fail('审批未通过，不能发布下游');
+    if (sku.governance === 'rejected') {
+      return fail('已驳回，不能发布');
     }
-    if (downstreamBlocked(code)) {
-      const pending = supplementOrders(code)
-        .filter((item) => item.status !== 'done')
-        .map((item) => item.paneLabel || item.title);
-      return fail(`还有页签未补充完成：${pending.join('、')}`);
+    if (blockingApproval(code)) {
+      return fail('有进行中的变更审批，补录完成后的发布不包含这类变更');
+    }
+    const pending = viewGaps(code).filter((item) => item.supplement);
+    if (pending.length > 0) {
+      return fail(
+        `还有页签未补录：${pending.map((item) => item.label).join('、')}`,
+      );
+    }
+    if (!sku.authoritative || sku.governance !== 'active') {
+      sku.authoritative = true;
+      sku.governance = 'active';
+      sku.updatedAt = nowIso();
     }
     const before = db.value.tasks.length;
     distribute(sku.code, 'productSku', Math.max(sku.version, 1));
@@ -818,6 +1032,136 @@ export const useMdmStore = defineStore('root-mdm', () => {
     }
     audit('发布下游', 'productSku', sku.code, `版本 ${sku.version}`);
     return ok('已发布下游');
+  }
+
+  function publishSkus(codes: string[]) {
+    const failed: string[] = [];
+    let count = 0;
+    for (const code of codes) {
+      const result = publishSku(code);
+      if (result.ok && !result.message.includes('未重复')) {
+        count += 1;
+      } else if (!result.ok) {
+        failed.push(`${code}：${result.message}`);
+      }
+    }
+    if (failed.length > 0) {
+      return fail(
+        `已发布 ${count} 个，未发布 ${failed.length} 个。${failed.slice(0, 3).join('；')}`,
+      );
+    }
+    if (count === 0) {
+      return ok('所选 SKU 都已发布过');
+    }
+    return ok(`已发布 ${count} 个产品 SKU`);
+  }
+
+  function canViewSupplement() {
+    return true;
+  }
+
+  function canFillPane(code: string, paneKey: string) {
+    const order = db.value.workOrders.find(
+      (item) =>
+        item.targetCode === code &&
+        item.kind === 'supplement' &&
+        item.paneKey === paneKey &&
+        item.status !== 'rejected',
+    );
+    if (!order) {
+      return false;
+    }
+    if (order.status !== 'open' && order.status !== 'escalated') {
+      return false;
+    }
+    return canHandle(order, 'fill');
+  }
+
+  function canFillWorkOrder(id: string) {
+    const order = db.value.workOrders.find((item) => item.id === id);
+    if (!order) {
+      return false;
+    }
+    if (order.status !== 'open' && order.status !== 'escalated') {
+      return false;
+    }
+    return canHandle(order, 'fill');
+  }
+
+  function ensurePaneSupplement(code: string, paneKey: string) {
+    const sku = db.value.productSkus.find((item) => item.code === code);
+    if (!sku) {
+      return fail('产品 SKU 不存在');
+    }
+    if (!canViewSupplement()) {
+      return fail('当前角色不能查看补录单');
+    }
+    if (paneKey === 'basic') {
+      return fail('基本信息在来源系统维护，不建补录单');
+    }
+    openSupplements(sku);
+    const order = db.value.workOrders.find(
+      (item) =>
+        item.targetCode === code &&
+        item.kind === 'supplement' &&
+        item.paneKey === paneKey &&
+        item.status !== 'rejected',
+    );
+    if (!order) {
+      return fail('这个页签没有补录单');
+    }
+    return ok('已打开补录单', order.id);
+  }
+
+  function setPublishPolicy(patch: Partial<PublishPolicy>) {
+    const current = db.value.publishPolicy;
+    const next: PublishPolicy = {
+      intervalMinutes: patch.intervalMinutes ?? current.intervalMinutes,
+      lastRunAt: current.lastRunAt,
+      manual: patch.manual ?? current.manual,
+      scheduled: patch.scheduled ?? current.scheduled,
+    };
+    if (!next.manual && !next.scheduled) {
+      return fail('手动发布和定时发布至少保留一种');
+    }
+    if (next.intervalMinutes < 5) {
+      next.intervalMinutes = 5;
+    }
+    db.value.publishPolicy = next;
+    audit('发布方式', 'publishPolicy', 'policy', describePolicy(next));
+    return ok('发布方式已保存');
+  }
+
+  function describePolicy(policy: PublishPolicy) {
+    const modes: string[] = [];
+    if (policy.manual) {
+      modes.push('手动');
+    }
+    if (policy.scheduled) {
+      modes.push(`每 ${policy.intervalMinutes} 分钟`);
+    }
+    return modes.join('、');
+  }
+
+  function runScheduledPublish(force = false) {
+    const policy = db.value.publishPolicy;
+    if (!policy?.scheduled) {
+      return { count: 0, message: '未开启定时发布' };
+    }
+    const wait = policy.intervalMinutes * 60 * 1000;
+    const last = Date.parse(policy.lastRunAt);
+    if (!force && Number.isFinite(last) && Date.now() - last < wait) {
+      return { count: 0, message: '还没到定时发布时间' };
+    }
+    policy.lastRunAt = nowIso();
+    let count = 0;
+    for (const sku of db.value.productSkus) {
+      const result = publishSku(sku.code);
+      if (result.ok && !result.message.includes('未重复')) {
+        count += 1;
+      }
+    }
+    return { count, message: `定时发布完成，新下发 ${count} 个产品 SKU` };
   }
 
   function previewNonRd(form: NonRdForm) {
@@ -978,6 +1322,7 @@ export const useMdmStore = defineStore('root-mdm', () => {
       code,
       createdAt: now,
       governance: 'active',
+      lifecycle: 'pending_shelf',
       name,
       source: 'center',
       track: 'non_rd',
@@ -1004,6 +1349,7 @@ export const useMdmStore = defineStore('root-mdm', () => {
         code: spuCode,
         createdAt: now,
         governance: 'approving',
+        lifecycle: 'pending_shelf',
         name: form.spuName.trim(),
         source: 'center',
         track: 'non_rd',
@@ -1223,6 +1569,64 @@ export const useMdmStore = defineStore('root-mdm', () => {
     const workIds = openSupplements(sku);
     audit('接入 PLM', 'productSku', skuCode, payload.id);
     return ok(`已接入并提交 ${order.id}`, order.id, workIds);
+  }
+
+  function retryInbound(id: string) {
+    const row = db.value.payloads.find((item) => item.id === id);
+    if (!row) {
+      return fail('同步记录不存在');
+    }
+    if (row.status !== 'rejected') {
+      return fail('只有失败记录可以重试');
+    }
+    row.retryCount = (row.retryCount ?? 0) + 1;
+    const reason = row.failReason?.trim() || '同步失败';
+    const openTicket = db.value.workOrders.find(
+      (item) =>
+        item.kind === 'it' &&
+        item.sourceKey === row.id &&
+        item.status !== 'done' &&
+        item.status !== 'rejected',
+    );
+    if (openTicket) {
+      return ok(
+        `同步再次失败，IT 工单 ${openTicket.id} 已在处理`,
+        openTicket.id,
+      );
+    }
+    const hours = hoursFor('mdm', 'it');
+    const due = shiftHours(hours);
+    const objectText = row.objectKind === 'material' ? '物料' : '商品';
+    const source = row.sourceSystem === 'SRM' ? 'SRM' : 'PLM';
+    const ticket: WorkOrder = {
+      createdAt: nowIso(),
+      domain: 'mdm',
+      dueAt: due,
+      escalateLevel: 0,
+      fields: [],
+      finishedAt: '',
+      id: nextId('WO'),
+      kind: 'it',
+      logs: [
+        {
+          action: '同步再次失败',
+          actor: '系统',
+          at: nowIso(),
+          remark: reason,
+        },
+      ],
+      onTime: null,
+      originDueAt: due,
+      slaHours: hours,
+      sourceKey: row.id,
+      status: 'open',
+      targetCode: row.plmCode,
+      targetType: 'productSku',
+      title: `IT工单 · ${source}${objectText}同步再次失败 · ${row.name}`,
+    };
+    db.value.workOrders.unshift(ticket);
+    audit('同步再次失败', 'payload', row.id, ticket.id);
+    return ok(`同步再次失败，已生成 IT 工单 ${ticket.id}`, ticket.id);
   }
 
   function addPayload(input: Omit<PlmPayload, 'id' | 'receivedAt' | 'status'>) {
@@ -1856,6 +2260,12 @@ export const useMdmStore = defineStore('root-mdm', () => {
   function saveFieldDef(input: {
     code: string;
     elementCodes: string[];
+    fieldType: FieldDef['fieldType'];
+    flex1: string;
+    flex2: string;
+    flex3: string;
+    flex4: string;
+    flex5: string;
     isNew: boolean;
     kind: 'element' | 'project';
     name: string;
@@ -1883,13 +2293,23 @@ export const useMdmStore = defineStore('root-mdm', () => {
       const current = db.value.seq[prefix] ?? 1;
       db.value.seq[prefix] = current + 1;
       const code = `${prefix}-${String(current).padStart(3, '0')}`;
+      const now = nowIso();
       db.value.fieldDefs.push({
         code,
-        createdAt: nowIso(),
+        createdAt: now,
+        createdBy: actor().name,
         elementCodes,
-        input: 'text',
+        fieldType: input.fieldType,
+        flex1: input.flex1.trim(),
+        flex2: input.flex2.trim(),
+        flex3: input.flex3.trim(),
+        flex4: input.flex4.trim(),
+        flex5: input.flex5.trim(),
+        input: input.fieldType === 'enum' ? 'select' : 'text',
         kind: input.kind,
         name,
+        updatedAt: now,
+        updatedBy: actor().name,
       });
       audit('新增字段', 'fieldDef', code, name);
       return ok('已添加', code);
@@ -1904,6 +2324,15 @@ export const useMdmStore = defineStore('root-mdm', () => {
     row.name = name;
     row.kind = input.kind;
     row.elementCodes = elementCodes;
+    row.fieldType = input.fieldType;
+    row.input = input.fieldType === 'enum' ? 'select' : 'text';
+    row.flex1 = input.flex1.trim();
+    row.flex2 = input.flex2.trim();
+    row.flex3 = input.flex3.trim();
+    row.flex4 = input.flex4.trim();
+    row.flex5 = input.flex5.trim();
+    row.updatedAt = nowIso();
+    row.updatedBy = actor().name;
     audit('修改字段', 'fieldDef', row.code, name);
     return ok('已保存');
   }
@@ -2101,8 +2530,192 @@ export const useMdmStore = defineStore('root-mdm', () => {
     return ok('已删除');
   }
 
+  function nodesOf(scope: BasicScope, kind: BasicKind) {
+    return db.value.basicNodes.filter(
+      (item) => item.scope === scope && item.kind === kind,
+    );
+  }
+
+  function recomputeLevels(scope: BasicScope, kind: BasicKind) {
+    const list = nodesOf(scope, kind);
+    const byCode = new Map(list.map((item) => [item.code, item]));
+    const levelOf = (node: BasicNode, seen: Set<string>): number => {
+      if (!node.parentCode || seen.has(node.code)) {
+        return 1;
+      }
+      const parent = byCode.get(node.parentCode);
+      if (!parent) {
+        return 1;
+      }
+      seen.add(node.code);
+      return levelOf(parent, seen) + 1;
+    };
+    for (const node of list) {
+      node.level = levelOf(node, new Set());
+    }
+  }
+
+  function saveBasicNode(input: {
+    code: string;
+    isNew: boolean;
+    kind: BasicKind;
+    name: string;
+    parentCode: string;
+    scope: BasicScope;
+    status: BasicNode['status'];
+    tag: string;
+  }) {
+    const name = input.name.trim();
+    if (!name) {
+      return fail('请填写名称');
+    }
+    const parentCode = input.parentCode.trim();
+    const siblings = nodesOf(input.scope, input.kind);
+    if (
+      parentCode &&
+      !siblings.some(
+        (item) => item.code === parentCode && item.source === 'manual',
+      )
+    ) {
+      return fail('上级只能选自行维护的节点，同步来的是最底层');
+    }
+    if (input.isNew) {
+      const prefix = input.scope === 'product' ? 'BN' : 'MN';
+      const current = db.value.seq[prefix] ?? 1;
+      db.value.seq[prefix] = current + 1;
+      const code = `${prefix}-${String(current).padStart(3, '0')}`;
+      db.value.basicNodes.push({
+        code,
+        createdAt: nowIso(),
+        kind: input.kind,
+        level: 1,
+        name,
+        parentCode,
+        scope: input.scope,
+        source: 'manual',
+        status: input.status,
+        tag: input.tag.trim(),
+      });
+      recomputeLevels(input.scope, input.kind);
+      audit('新增上层', 'basicNode', code, name);
+      return ok('已添加上层');
+    }
+    const row = siblings.find((item) => item.code === input.code);
+    if (!row) {
+      return fail('节点不存在');
+    }
+    if (parentCode === row.code) {
+      return fail('不能挂到自己下面');
+    }
+    let cursor = parentCode;
+    const seen = new Set<string>([row.code]);
+    while (cursor) {
+      if (seen.has(cursor)) {
+        return fail('不能把节点挂到自己的下级');
+      }
+      seen.add(cursor);
+      cursor = siblings.find((item) => item.code === cursor)?.parentCode ?? '';
+    }
+    if (row.source === 'sync') {
+      row.parentCode = parentCode;
+      row.tag = input.tag.trim();
+      row.status = input.status;
+    } else {
+      row.name = name;
+      row.parentCode = parentCode;
+      row.tag = input.tag.trim();
+      row.status = input.status;
+    }
+    recomputeLevels(input.scope, input.kind);
+    audit('打标', 'basicNode', row.code, row.name);
+    return ok(row.source === 'sync' ? '已挂到上层' : '已保存');
+  }
+
+  function removeBasicNode(code: string) {
+    const row = db.value.basicNodes.find((item) => item.code === code);
+    if (!row) {
+      return fail('节点不存在');
+    }
+    if (row.source === 'sync') {
+      return fail('同步来的底层不能删除，只能挂到上层');
+    }
+    if (db.value.basicNodes.some((item) => item.parentCode === code)) {
+      return fail('请先移走下级');
+    }
+    db.value.basicNodes = db.value.basicNodes.filter(
+      (item) => item.code !== code,
+    );
+    audit('删除上层', 'basicNode', code, row.name);
+    return ok('已删除');
+  }
+
+  function saveMaterialTag(
+    code: string,
+    categoryCode: string,
+    typeCode: string,
+  ) {
+    const row = db.value.materials.find((item) => item.code === code);
+    if (!row) {
+      return fail('物料不存在');
+    }
+    const category = db.value.basicNodes.find(
+      (item) =>
+        item.code === categoryCode &&
+        item.scope === 'material' &&
+        item.kind === 'category',
+    );
+    const typeNode = db.value.basicNodes.find(
+      (item) =>
+        item.code === typeCode &&
+        item.scope === 'material' &&
+        item.kind === 'type',
+    );
+    if (!category || !typeNode) {
+      return fail('请选择物料基础资料里的类目和类型');
+    }
+    row.categoryCode = category.code;
+    row.typeCode = typeNode.code;
+    audit('物料打标', 'material', code, `${category.name}/${typeNode.name}`);
+    return ok('已打标');
+  }
+
+  function setMenuHidden(path: string, hidden: boolean) {
+    if (path === '/mdm/settings/menus') {
+      return fail('菜单权限页需要保留');
+    }
+    const list = db.value.hiddenMenus;
+    const index = list.indexOf(path);
+    if (hidden && index === -1) {
+      list.push(path);
+    }
+    if (!hidden && index !== -1) {
+      list.splice(index, 1);
+    }
+    return ok(hidden ? '已隐藏' : '已显示');
+  }
+
+  function updateSupplyExtras(code: string, extras: Record<string, string>) {
+    const row = db.value.supplySkus.find((item) => item.code === code);
+    if (!row) {
+      return fail('供货信息不存在');
+    }
+    row.extras = { ...extras };
+    const vendor = extras.supplyVendor;
+    const unit = extras.supplyUnit;
+    if (typeof vendor === 'string' && vendor.trim()) {
+      row.supplierName = vendor.trim();
+    }
+    if (typeof unit === 'string' && unit.trim()) {
+      row.uom = unit.trim();
+    }
+    row.updatedAt = nowIso();
+    audit('维护供货字段', 'supplySku', code, '弹性字段1');
+    return ok('供货信息已更新');
+  }
+
   function createSupply(input: {
     boxSpec: string;
+    extras?: Record<string, string>;
     productSkuCode: string;
     quote: number;
     supplierCode: string;
@@ -2115,15 +2728,14 @@ export const useMdmStore = defineStore('root-mdm', () => {
     if (!sku) {
       return fail('请先选择已生效的产品 SKU');
     }
-    if (
-      !input.supplierName.trim() ||
-      !input.boxSpec.trim() ||
-      !(Number(input.quote) > 0) ||
-      !input.uom
-    ) {
-      return fail('供应商、箱规、报价、计量单位都要填写');
+    const supplierName = input.supplierName.trim();
+    const supplierCode = input.supplierCode.trim() || supplierName.slice(0, 12);
+    if (!supplierName || !input.uom || !supplierCode) {
+      return fail('供应商和单位都要填写');
     }
-    const code = `${sku.code}-${input.supplierCode.trim().toUpperCase()}`;
+    const boxSpec = input.boxSpec.trim() || '标准';
+    const quote = Math.max(Number(input.quote), 0);
+    const code = `${sku.code}-${supplierCode.toUpperCase()}`;
     const checked = poolCheck(code);
     if (!checked.ok) {
       return checked;
@@ -2132,16 +2744,17 @@ export const useMdmStore = defineStore('root-mdm', () => {
     db.value.supplySkus.unshift({
       authoritative: false,
       bizStatus: '待确认',
-      boxSpec: input.boxSpec.trim(),
+      boxSpec,
       code,
       createdAt: now,
       governance: 'approving',
       inheritedFrom: '',
       productSkuCode: sku.code,
-      quote: Number(input.quote),
-      supplierCode: input.supplierCode.trim().toUpperCase(),
-      supplierName: input.supplierName.trim(),
+      quote,
+      supplierCode: supplierCode.toUpperCase(),
+      supplierName,
       uom: input.uom,
+      extras: { ...input.extras },
       updatedAt: now,
       version: 0,
     });
@@ -2647,26 +3260,348 @@ export const useMdmStore = defineStore('root-mdm', () => {
     );
   }
 
-  function requestLifecycle(code: string, lifecycle: Lifecycle) {
+  function currentStatusCode(target: 'sku' | 'spu', code: string) {
+    if (target === 'spu') {
+      const spu = db.value.spus.find((item) => item.code === code);
+      if (!spu) {
+        return '';
+      }
+      if (spu.lifecycle) {
+        return spu.lifecycle;
+      }
+      return 'pending_shelf';
+    }
     const sku = db.value.productSkus.find((item) => item.code === code);
-    if (!sku || !sku.authoritative) {
-      return fail('只能对已生效主档申请状态变更');
+    if (!sku) {
+      return '';
     }
-    if (sku.track === 'rd') {
-      return fail('产研物料的生命周期只由 PLM 状态映射，不能手工申请改写');
+    if (sku.profile?.statusCode) {
+      return sku.profile.statusCode;
     }
-    const flow = db.value.flows.find(
-      (item) => item.code === 'NON_RD_LIFECYCLE',
+    return sku.lifecycle;
+  }
+
+  function writeStatus(
+    target: 'sku' | 'spu',
+    code: string,
+    toCode: string,
+    reason: string,
+  ) {
+    const name = centerNameOf(db.value, toCode);
+    if (target === 'spu') {
+      const spu = db.value.spus.find((item) => item.code === code);
+      if (!spu) {
+        return fail('商品不存在');
+      }
+      spu.lifecycle = toCode;
+      spu.updatedAt = nowIso();
+      spu.version += 1;
+      audit('状态流转', 'spu', code, `${reason}：${name}`);
+      return ok('状态已流转');
+    }
+    const sku = db.value.productSkus.find((item) => item.code === code);
+    if (!sku) {
+      return fail('SKU 不存在');
+    }
+    const mapped = asLifecycle(toCode);
+    if (mapped) {
+      sku.lifecycle = mapped;
+    }
+    const profile: Record<string, string> = {};
+    if (sku.profile) {
+      Object.assign(profile, sku.profile);
+    }
+    profile.statusCode = toCode;
+    profile.skuStatus = name;
+    sku.profile = profile;
+    bumpProduct(sku, `${reason}：${name}`);
+    audit('状态流转', 'productSku', code, `${reason}：${name}`);
+    return ok('状态已流转');
+  }
+
+  function requestStatusMove(
+    target: 'sku' | 'spu',
+    code: string,
+    toCode: string,
+  ) {
+    const next = toCode.trim();
+    if (!next) {
+      return fail('请选择下一状态');
+    }
+    const fromCode = currentStatusCode(target, code);
+    if (!fromCode) {
+      return fail('对象不存在');
+    }
+    if (fromCode === next) {
+      return fail('已处于该状态');
+    }
+    const rules = Array.isArray(db.value.statusRules)
+      ? db.value.statusRules
+      : [];
+    const rule = rules.find(
+      (item) =>
+        item.target === target &&
+        item.kind === 'next' &&
+        item.fromCode === fromCode &&
+        item.toCode === next,
     );
+    if (!rule) {
+      return fail('未配置该状态流转');
+    }
+    const alive =
+      target === 'sku'
+        ? db.value.productSkus.some(
+            (item) => item.code === code && item.authoritative,
+          )
+        : db.value.spus.some(
+            (item) => item.code === code && item.authoritative,
+          );
+    if (!alive) {
+      return fail('只能对已生效主档流转状态');
+    }
+    const pending = db.value.changeOrders.some(
+      (item) =>
+        item.status === 'approving' &&
+        item.targetCode === code &&
+        (item.type === 'status_move' || item.type === 'lifecycle_non_rd'),
+    );
+    if (pending) {
+      return fail('已有状态流转在审批中');
+    }
+    if (!rule.flowCode) {
+      return writeStatus(target, code, next, '直接流转');
+    }
+    const flow = db.value.flows.find((item) => item.code === rule.flowCode);
+    if (!flow) {
+      return fail('审批流不存在');
+    }
+    if (flow.nodes.length === 0) {
+      return fail('审批流没有节点');
+    }
+    const title = target === 'sku' ? 'SKU' : '商品';
     const order = makeOrder(
-      'lifecycle_non_rd',
-      `状态变更 · ${sku.name}`,
-      `非产研物料申请将生命周期改为目标状态`,
-      sku.code,
-      { patch: { lifecycle }, targetCode: sku.code, targetType: 'productSku' },
-      flow?.nodes ?? [],
+      'status_move',
+      `状态流转 · ${code}`,
+      `${title} ${centerNameOf(db.value, fromCode)} → ${centerNameOf(db.value, next)}`,
+      code,
+      {
+        patch: { fromCode, lifecycle: next },
+        targetCode: code,
+        targetType: target,
+      },
+      flow.nodes,
     );
     return ok(`已提交 ${order.id}`, order.id);
+  }
+
+  function requestLifecycle(code: string, lifecycle: string) {
+    return requestStatusMove('sku', code, lifecycle);
+  }
+
+  function enumOptions(code: string) {
+    return enumOptionsOf(db.value.enums, code);
+  }
+
+  function enumLabel(code: string, value: string, fallback = value) {
+    return enumLabelOf(db.value.enums, code, value, fallback);
+  }
+
+  function saveEnumGroup(input: {
+    code: string;
+    isNew: boolean;
+    name: string;
+  }) {
+    const code = input.code.trim();
+    const name = input.name.trim();
+    if (!code || !name) {
+      return fail('请填写枚举编码和名称');
+    }
+    if (!Array.isArray(db.value.enums)) {
+      db.value.enums = [];
+    }
+    const found = db.value.enums.find((item) => item.code === code);
+    if (input.isNew && found) {
+      return fail('枚举编码已存在');
+    }
+    if (!found) {
+      db.value.enums.push({ builtin: false, code, items: [], name });
+      audit('新增枚举', 'enum', code, name);
+      return ok('已新增枚举');
+    }
+    found.name = name;
+    audit('修改枚举', 'enum', code, name);
+    return ok('已保存枚举');
+  }
+
+  function removeEnumGroup(code: string) {
+    if (!Array.isArray(db.value.enums)) {
+      return fail('枚举不存在');
+    }
+    const index = db.value.enums.findIndex((item) => item.code === code);
+    const group = db.value.enums[index];
+    if (!group) {
+      return fail('枚举不存在');
+    }
+    if (group.builtin) {
+      return fail('内置枚举不能删除');
+    }
+    db.value.enums.splice(index, 1);
+    audit('删除枚举', 'enum', code, group.name);
+    return ok('已删除枚举');
+  }
+
+  function saveEnumItem(input: {
+    enabled: boolean;
+    groupCode: string;
+    isNew: boolean;
+    label: string;
+    value: string;
+  }) {
+    const value = input.value.trim();
+    const label = input.label.trim();
+    if (!value || !label) {
+      return fail('请填写取值和名称');
+    }
+    const group = (db.value.enums ?? []).find(
+      (item) => item.code === input.groupCode,
+    );
+    if (!group) {
+      return fail('枚举不存在');
+    }
+    if (!Array.isArray(group.items)) {
+      group.items = [];
+    }
+    const found = group.items.find((item) => item.value === value);
+    if (input.isNew && found) {
+      return fail('取值已存在');
+    }
+    if (!found) {
+      group.items.push({ enabled: input.enabled, label, value });
+      audit('新增枚举值', 'enum', group.code, `${value} ${label}`);
+      return ok('已新增取值');
+    }
+    found.label = label;
+    found.enabled = input.enabled;
+    audit('修改枚举值', 'enum', group.code, `${value} ${label}`);
+    return ok('已保存取值');
+  }
+
+  function removeEnumItem(groupCode: string, value: string) {
+    const group = (db.value.enums ?? []).find(
+      (item) => item.code === groupCode,
+    );
+    if (!group || !Array.isArray(group.items)) {
+      return fail('取值不存在');
+    }
+    const index = group.items.findIndex((item) => item.value === value);
+    if (index === -1) {
+      return fail('取值不存在');
+    }
+    group.items.splice(index, 1);
+    audit('删除枚举值', 'enum', groupCode, value);
+    return ok('已删除取值');
+  }
+
+  function saveStatusRule(input: {
+    flowCode: string;
+    fromCode: string;
+    id?: string;
+    kind: 'next' | 'same';
+    target: 'sku' | 'spu';
+    toCode: string;
+  }) {
+    if (!Array.isArray(db.value.statusRules)) {
+      db.value.statusRules = [];
+    }
+    const fromCode = input.fromCode.trim();
+    const toCode = input.kind === 'same' ? fromCode : input.toCode.trim();
+    if (!fromCode || !toCode) {
+      return fail('请选择状态');
+    }
+    const centers = Array.isArray(db.value.centerLifecycles)
+      ? db.value.centerLifecycles
+      : [];
+    if (
+      !centers.some((item) => item.code === fromCode) ||
+      !centers.some((item) => item.code === toCode)
+    ) {
+      return fail('状态不在商品中心');
+    }
+    if (input.kind === 'next' && fromCode === toCode) {
+      return fail('下一状态不能与当前状态相同');
+    }
+    const flowCode = input.flowCode.trim();
+    if (flowCode && !db.value.flows.some((item) => item.code === flowCode)) {
+      return fail('审批流不存在');
+    }
+    if (input.id) {
+      const row = db.value.statusRules.find((item) => item.id === input.id);
+      if (!row) {
+        return fail('流转不存在');
+      }
+      row.flowCode = flowCode;
+      if (row.kind === 'next') {
+        row.fromCode = fromCode;
+        row.toCode = toCode;
+      }
+      audit('配置状态流转', 'statusRule', row.id, flowCode || '不审批');
+      return ok('已保存流转');
+    }
+    const existed = db.value.statusRules.find(
+      (item) =>
+        item.target === input.target &&
+        item.kind === 'next' &&
+        item.fromCode === fromCode &&
+        item.toCode === toCode,
+    );
+    if (existed) {
+      return fail('该流转已存在');
+    }
+    const id = `${input.target}:next:${fromCode}:${toCode}`;
+    db.value.statusRules.push({
+      flowCode,
+      fromCode,
+      id,
+      kind: 'next',
+      target: input.target,
+      toCode,
+    });
+    audit('新增状态流转', 'statusRule', id, '');
+    return ok('已新增流转');
+  }
+
+  function removeStatusRule(id: string) {
+    if (!Array.isArray(db.value.statusRules)) {
+      return fail('流转不存在');
+    }
+    const index = db.value.statusRules.findIndex((item) => item.id === id);
+    const row = db.value.statusRules[index];
+    if (!row) {
+      return fail('流转不存在');
+    }
+    if (row.kind === 'same') {
+      return fail('同状态配置不能删除');
+    }
+    db.value.statusRules.splice(index, 1);
+    audit('删除状态流转', 'statusRule', id, '');
+    return ok('已删除流转');
+  }
+
+  function nextStatusOptions(target: 'sku' | 'spu', fromCode: string) {
+    const rules = Array.isArray(db.value.statusRules)
+      ? db.value.statusRules
+      : [];
+    return rules
+      .filter(
+        (item) =>
+          item.target === target &&
+          item.kind === 'next' &&
+          item.fromCode === fromCode,
+      )
+      .map((item) => ({
+        label: centerNameOf(db.value, item.toCode),
+        value: item.toCode,
+      }));
   }
 
   function requestMasterChange(
@@ -2701,6 +3636,31 @@ export const useMdmStore = defineStore('root-mdm', () => {
       mode: 'approve',
       roleName: '主数据运营',
     });
+    let useNodes = nodes;
+    const statusTarget = targetType === 'spu' ? 'spu' : '';
+    const skuTarget = targetType === 'productSku' ? 'sku' : statusTarget;
+    if (skuTarget === 'sku' || skuTarget === 'spu') {
+      const fromCode = currentStatusCode(skuTarget, targetCode);
+      const rules = Array.isArray(db.value.statusRules)
+        ? db.value.statusRules
+        : [];
+      const rule = rules.find(
+        (item) =>
+          item.target === skuTarget &&
+          item.kind === 'same' &&
+          item.fromCode === fromCode,
+      );
+      if (rule?.flowCode) {
+        const flow = db.value.flows.find((item) => item.code === rule.flowCode);
+        if (!flow) {
+          return fail('同状态审批流不存在');
+        }
+        if (flow.nodes.length === 0) {
+          return fail('同状态审批流没有节点');
+        }
+        useNodes = flow.nodes;
+      }
+    }
     const order = makeOrder(
       'master_change',
       `主档变更 · ${targetCode}`,
@@ -2711,7 +3671,7 @@ export const useMdmStore = defineStore('root-mdm', () => {
         targetCode,
         targetType,
       },
-      nodes,
+      useNodes,
     );
     return ok(`已提交 ${order.id}，审批通过后才回写主档`, order.id);
   }
@@ -2815,7 +3775,16 @@ export const useMdmStore = defineStore('root-mdm', () => {
     return ok('已驳回，主档保持原值');
   }
 
-  function saveFlow(code: string, nodes: FlowNodeTemplate[]) {
+  function saveFlow(
+    code: string,
+    nodes: FlowNodeTemplate[],
+    extra?: {
+      bindKey?: string;
+      bindKind?: 'pane' | 'template';
+      name?: string;
+      script?: string;
+    },
+  ) {
     const flow = db.value.flows.find((item) => item.code === code);
     if (!flow) {
       return fail('审批流不存在');
@@ -2823,12 +3792,174 @@ export const useMdmStore = defineStore('root-mdm', () => {
     if (nodes.length === 0) {
       return fail('至少保留一个审批节点');
     }
+    const bindKey = extra?.bindKey ?? flow.bindKey ?? '';
+    const bindKind = extra?.bindKind ?? flow.bindKind;
+    if (bindKey) {
+      const duplicated = db.value.flows.some(
+        (item) =>
+          item.code !== code &&
+          item.bindKey === bindKey &&
+          item.bindKind === bindKind,
+      );
+      if (duplicated) {
+        return fail('该对象已有审批流');
+      }
+    }
     flow.nodes = nodes.map((item) => ({
       ...item,
       group: Number(item.group) || 1,
     }));
+    if (extra?.name?.trim()) {
+      flow.name = extra.name.trim();
+    }
+    if (extra && typeof extra.script === 'string') {
+      flow.script = extra.script;
+    }
+    if (bindKey) {
+      flow.bindKey = bindKey;
+      flow.bindKind = bindKind;
+    }
     audit('更新审批流', 'flow', code, flow.name);
     return ok('审批流已更新。新单据按新节点执行，在途单据保持原节点');
+  }
+
+  function createFlow(input: {
+    bindKey: string;
+    bindKind: 'pane' | 'template';
+    name: string;
+  }) {
+    const name = input.name.trim();
+    const bindKey = input.bindKey.trim();
+    if (!name || !bindKey) {
+      return fail('请填写流程名称和绑定对象');
+    }
+    const duplicated = db.value.flows.some(
+      (item) => item.bindKey === bindKey && item.bindKind === input.bindKind,
+    );
+    if (duplicated) {
+      return fail('该对象已有审批流');
+    }
+    const code = nextId('FL');
+    db.value.flows.push({
+      bindKey,
+      bindKind: input.bindKind,
+      code,
+      name,
+      nodes: [
+        {
+          domain: 'mdm',
+          group: 1,
+          mode: 'approve',
+          roleName: '主数据运营',
+        },
+      ],
+      scene: '',
+      script: '',
+    });
+    audit('新增审批流', 'flow', code, name);
+    return ok('已新增审批流', code);
+  }
+
+  function rejectToNode(id: string, nodeId: string, remark: string) {
+    const order = db.value.changeOrders.find((item) => item.id === id);
+    if (!order || order.status !== 'approving') {
+      return fail('变更单不在审批中');
+    }
+    const node = currentPending(order);
+    if (!node) {
+      return fail('当前业务身份没有待办节点');
+    }
+    const target = order.nodes.find((item) => item.id === nodeId);
+    if (!target || target.id === node.id) {
+      return fail('请选择驳回节点');
+    }
+    node.status = 'rejected';
+    node.actorName = actor().name;
+    node.remark = remark;
+    node.at = nowIso();
+    for (const item of order.nodes) {
+      if (item.group > target.group) {
+        item.status = 'waiting';
+        item.at = '';
+        item.remark = '';
+      } else if (item.group === target.group) {
+        item.status = 'pending';
+        item.at = '';
+        item.remark = '';
+      }
+    }
+    order.status = 'approving';
+    order.logs.unshift({
+      action: '指定驳回',
+      actor: actorLabel(),
+      at: nowIso(),
+      remark: `${target.roleName} ${remark}`,
+    });
+    audit('指定驳回', 'changeOrder', order.id, target.id);
+    return ok('已驳回到指定节点');
+  }
+
+  function addSign(id: string, personId: string) {
+    const order = db.value.changeOrders.find((item) => item.id === id);
+    if (!order || order.status !== 'approving') {
+      return fail('变更单不在审批中');
+    }
+    const node = currentPending(order);
+    if (!node) {
+      return fail('当前业务身份没有待办节点');
+    }
+    const person = ACTORS.find((item) => item.id === personId);
+    if (!person) {
+      return fail('请选择加签人');
+    }
+    const added: ApprovalNode = {
+      actorId: person.id,
+      actorName: '',
+      assignMode: 'person',
+      at: '',
+      domain: person.domain,
+      group: node.group,
+      id: `A${order.nodes.length + 1}`,
+      mode: 'approve',
+      remark: '',
+      roleName: person.role,
+      status: 'pending',
+    };
+    const index = order.nodes.findIndex((item) => item.id === node.id);
+    order.nodes.splice(index + 1, 0, added);
+    order.logs.unshift({
+      action: '加签',
+      actor: actorLabel(),
+      at: nowIso(),
+      remark: person.name,
+    });
+    audit('加签', 'changeOrder', order.id, person.name);
+    return ok(`已加签 ${person.name}`);
+  }
+
+  function ccChange(id: string, personId: string) {
+    const order = db.value.changeOrders.find((item) => item.id === id);
+    if (!order) {
+      return fail('变更单不存在');
+    }
+    const person = ACTORS.find((item) => item.id === personId);
+    if (!person) {
+      return fail('请选择抄送人');
+    }
+    if (!Array.isArray(order.ccActorIds)) {
+      order.ccActorIds = [];
+    }
+    if (!order.ccActorIds.includes(person.id)) {
+      order.ccActorIds.push(person.id);
+    }
+    order.logs.unshift({
+      action: '抄送',
+      actor: actorLabel(),
+      at: nowIso(),
+      remark: person.name,
+    });
+    audit('抄送', 'changeOrder', order.id, person.name);
+    return ok(`已抄送 ${person.name}`);
   }
 
   function canHandle(order: WorkOrder, stage: 'domain' | 'fill' | 'mdm') {
@@ -2941,7 +4072,32 @@ export const useMdmStore = defineStore('root-mdm', () => {
     return ok('补录已保存');
   }
 
-  function submitWorkOrder(id: string) {
+  function saveSkuTables(
+    code: string,
+    clearanceLines: ClearanceLine[],
+    comboLines: ComboLine[],
+  ) {
+    const sku = db.value.productSkus.find((item) => item.code === code);
+    if (!sku) {
+      return fail('产品 SKU 不存在');
+    }
+    let changed = false;
+    if (canFillPane(code, 'clearance')) {
+      sku.clearanceLines = clearanceLines.map((item) => ({ ...item }));
+      changed = true;
+    }
+    if (canFillPane(code, 'combo')) {
+      sku.comboLines = comboLines.map((item) => ({ ...item }));
+      changed = true;
+    }
+    if (!changed) {
+      return ok('没有可保存的行项目');
+    }
+    sku.updatedAt = nowIso();
+    return ok('行项目已保存');
+  }
+
+  function submitWorkOrder(id: string, overdueReason = '') {
     const order = db.value.workOrders.find((item) => item.id === id);
     if (!order) {
       return fail('工单不存在');
@@ -2951,6 +4107,12 @@ export const useMdmStore = defineStore('root-mdm', () => {
     }
     if (!canHandle(order, 'fill')) {
       return fail('请切换到责任领域身份再提交');
+    }
+    if (overdueReason.trim()) {
+      order.overdueReason = overdueReason.trim();
+    }
+    if (orderOverdue(order) && !(order.overdueReason ?? '').trim()) {
+      return fail('请填写超期原因');
     }
     const blank = order.fields.find(
       (item) => item.required && !item.value.trim(),
@@ -3028,12 +4190,22 @@ export const useMdmStore = defineStore('root-mdm', () => {
       if (!['escalated', 'open', 'review_domain'].includes(order.status)) {
         continue;
       }
-      if (new Date(order.dueAt).getTime() > Date.now()) {
+      const rule = matchSlaRule(db.value.slaRules, {
+        domain: order.domain,
+        escalateLevel: order.escalateLevel,
+        kind: order.kind,
+        status: order.status,
+      });
+      const start = new Date(order.createdAt).getTime();
+      const due = rule
+        ? start + rule.hours * 3_600_000
+        : new Date(order.dueAt).getTime();
+      if (!Number.isFinite(due) || Date.now() <= due) {
         continue;
       }
       order.escalateLevel += 1;
       order.status = 'escalated';
-      order.dueAt = shiftHours(24);
+      order.dueAt = shiftHours(rule?.escalateHours ?? 24);
       order.logs.unshift({
         action: '超时升级',
         actor: '系统',
@@ -3066,50 +4238,68 @@ export const useMdmStore = defineStore('root-mdm', () => {
     task.status = result;
     task.receiptAt = nowIso();
     task.receiptNote = note;
-    if (result === 'mismatch' && !task.diffWorkOrderId) {
-      const due = shiftHours(24);
-      const diff: WorkOrder = {
-        createdAt: nowIso(),
-        domain: 'mdm',
-        dueAt: due,
-        escalateLevel: 0,
-        fields: [
-          {
-            hint: '核对下游回执与主档版本',
-            key: 'note',
-            label: '差异说明',
-            required: true,
-            value: note,
-          },
-        ],
-        finishedAt: '',
-        id: nextId('WO'),
-        kind: 'diff_receipt',
-        logs: [
-          {
-            action: '回执不一致转工单',
-            actor: '系统',
-            at: nowIso(),
-            remark: `${task.targetSystem} ${task.idempotencyKey}`,
-          },
-        ],
-        onTime: null,
-        originDueAt: due,
-        slaHours: 24,
-        status: 'open',
-        targetCode: task.masterCode,
-        targetType: 'productSku',
-        title: `回执差异 · ${task.masterCode} · ${task.targetSystem}`,
-      };
-      db.value.workOrders.unshift(diff);
-      task.diffWorkOrderId = diff.id;
+    if (result === 'mismatch') {
+      openFailTicket(task, note);
     }
     audit('登记回执', 'distTask', task.id, `${task.idempotencyKey} ${result}`);
     return ok(
       result === 'success'
-        ? '回执一致，任务已核销'
-        : `回执不一致，已转差异工单 ${task.diffWorkOrderId}`,
+        ? '分发成功'
+        : `分发失败，已建工单 ${task.diffWorkOrderId}`,
     );
+  }
+
+  function openFailTicket(task: DistTask, note: string) {
+    const open = db.value.workOrders.find((item) => {
+      const same =
+        item.sourceKey === task.id || item.id === task.diffWorkOrderId;
+      if (!same) {
+        return false;
+      }
+      return item.status !== 'done' && item.status !== 'rejected';
+    });
+    if (open) {
+      task.diffWorkOrderId = open.id;
+      return;
+    }
+    const due = shiftHours(24);
+    const diff: WorkOrder = {
+      createdAt: nowIso(),
+      domain: 'mdm',
+      dueAt: due,
+      escalateLevel: 0,
+      fields: [
+        {
+          hint: '',
+          key: 'note',
+          label: '失败原因',
+          required: true,
+          value: note,
+        },
+      ],
+      finishedAt: '',
+      id: nextId('WO'),
+      kind: 'diff_receipt',
+      logs: [
+        {
+          action: '分发失败建单',
+          actor: '系统',
+          at: nowIso(),
+          remark: `${task.targetSystem} ${task.masterCode}`,
+        },
+      ],
+      onTime: null,
+      originDueAt: due,
+      overdueReason: '',
+      slaHours: 24,
+      sourceKey: task.id,
+      status: 'open',
+      targetCode: task.masterCode,
+      targetType: task.masterType === 'supplySku' ? 'supplySku' : 'productSku',
+      title: `分发失败 · ${task.masterCode} · ${task.targetSystem}`,
+    };
+    db.value.workOrders.unshift(diff);
+    task.diffWorkOrderId = diff.id;
   }
 
   function resolveCode(raw: string) {
@@ -3299,7 +4489,281 @@ export const useMdmStore = defineStore('root-mdm', () => {
         added += 1;
       }
     }
+    const names = db.value.productSkus.filter(
+      (item) => item.governance !== 'rejected',
+    );
+    for (let leftIndex = 0; leftIndex < names.length; leftIndex += 1) {
+      const left = names[leftIndex];
+      if (!left) {
+        continue;
+      }
+      for (
+        let rightIndex = leftIndex + 1;
+        rightIndex < names.length;
+        rightIndex += 1
+      ) {
+        const right = names[rightIndex];
+        if (!right) {
+          continue;
+        }
+        const nameHit = similarName(left.name, right.name);
+        const specHit = similarName(left.spec, right.spec);
+        if (!nameHit && !specHit) {
+          continue;
+        }
+        const target = [left.code, right.code].toSorted().join('|');
+        if (exists('dedupe', target)) {
+          continue;
+        }
+        const reason = nameHit ? '命名相似' : '规格相似';
+        db.value.suggestions.unshift({
+          advice: '核对后保留一个主档',
+          createdAt: nowIso(),
+          detail: `${left.code} 与 ${right.code} ${reason}`,
+          id: nextId('AI'),
+          proposal: { action: 'dedupe', skuCode: left.code },
+          status: 'pending',
+          targetCode: target,
+          title: `查重建议：${left.name}`,
+          type: 'dedupe',
+        });
+        added += 1;
+      }
+    }
     return added;
+  }
+
+  function scanQuality() {
+    let added = 0;
+    const rules = db.value.qualityRules.filter((item) => item.enabled);
+    for (const sku of db.value.productSkus) {
+      const profile = sku.profile ?? {};
+      for (const rule of rules) {
+        const left = Number(profile[rule.leftKey]);
+        const right = Number(profile[rule.rightKey]);
+        if (Number.isNaN(left) || Number.isNaN(right)) {
+          continue;
+        }
+        if (!violates(left, rule.operator, right)) {
+          continue;
+        }
+        const target = `${sku.code}:${rule.id}`;
+        const exists = db.value.suggestions.some(
+          (item) => item.type === 'risk' && item.targetCode === target,
+        );
+        if (exists) {
+          continue;
+        }
+        db.value.suggestions.unshift({
+          advice: rule.advice,
+          createdAt: nowIso(),
+          detail: `${sku.code} ${rule.leftKey}=${left}，${rule.rightKey}=${right}`,
+          id: nextId('AI'),
+          proposal: { action: 'quality', skuCode: sku.code },
+          status: 'pending',
+          targetCode: target,
+          title: rule.advice,
+          type: 'risk',
+        });
+        added += 1;
+      }
+    }
+    return added;
+  }
+
+  function saveSlaRule(input: {
+    category: string;
+    enabled: boolean;
+    escalateHours: number;
+    hours: number;
+    id: string;
+    scope: 'domain' | 'kind';
+    script: string;
+  }) {
+    const category = input.category.trim();
+    if (!category) {
+      return fail('请填写分类');
+    }
+    if (!(input.hours > 0)) {
+      return fail('时限须大于 0');
+    }
+    const row = db.value.slaRules.find((item) => item.id === input.id);
+    const next = {
+      category,
+      enabled: input.enabled,
+      escalateHours: input.escalateHours > 0 ? input.escalateHours : 24,
+      hours: input.hours,
+      id: input.id || nextId('SLA'),
+      scope: input.scope,
+      script: input.script.trim(),
+    };
+    if (row) {
+      Object.assign(row, next);
+      return ok('规则已更新');
+    }
+    db.value.slaRules.push(next);
+    return ok('规则已新增');
+  }
+
+  function removeSlaRule(id: string) {
+    db.value.slaRules = db.value.slaRules.filter((item) => item.id !== id);
+    return ok('已删除规则');
+  }
+
+  function saveSlaReason(input: {
+    enabled: boolean;
+    id: string;
+    name: string;
+  }) {
+    const name = input.name.trim();
+    if (!name) {
+      return fail('请填写原因');
+    }
+    const row = db.value.slaReasons.find((item) => item.id === input.id);
+    if (row) {
+      row.name = name;
+      row.enabled = input.enabled;
+      return ok('原因已更新');
+    }
+    db.value.slaReasons.push({
+      enabled: input.enabled,
+      id: input.id || nextId('SR'),
+      name,
+    });
+    return ok('原因已新增');
+  }
+
+  function removeSlaReason(id: string) {
+    db.value.slaReasons = db.value.slaReasons.filter((item) => item.id !== id);
+    return ok('已删除原因');
+  }
+
+  function saveTag(input: { code: string; enabled: boolean; name: string }) {
+    const name = input.name.trim();
+    if (!name) {
+      return fail('请填写标签名称');
+    }
+    const code = input.code.trim() || nextId('TAG');
+    const row = db.value.tagDefs.find((item) => item.code === code);
+    if (row) {
+      row.name = name;
+      row.enabled = input.enabled;
+      return ok('标签已更新');
+    }
+    db.value.tagDefs.push({
+      code,
+      enabled: input.enabled,
+      name,
+      projectCodes: [],
+    });
+    return ok('标签已新增', code);
+  }
+
+  function saveDispatchRule(id: string, target: string, enabled: boolean) {
+    const rules = Array.isArray(db.value.dispatchRules)
+      ? db.value.dispatchRules
+      : [];
+    const row = rules.find((item) => item.id === id);
+    if (!row) {
+      return fail('下发映射不存在');
+    }
+    const name = target.trim();
+    if (!name) {
+      return fail('请填写下发系统');
+    }
+    row.target = name;
+    row.enabled = enabled;
+    audit('保存下发映射', 'dispatchRule', id, `${row.when} → ${name}`);
+    return ok('下发映射已保存');
+  }
+
+  function assignTagProjects(code: string, projectCodes: string[]) {
+    const row = db.value.tagDefs.find((item) => item.code === code);
+    if (!row) {
+      return fail('标签不存在');
+    }
+    const projects = db.value.fieldDefs.filter(
+      (item) => item.kind === 'project',
+    );
+    const picked = projectCodes.filter((item) =>
+      projects.some((project) => project.code === item),
+    );
+    row.projectCodes = picked;
+    audit('分配字段项目', 'tag', code, picked.join(','));
+    return ok('已按标签分配字段项目');
+  }
+
+  function removeTag(code: string) {
+    db.value.tagDefs = db.value.tagDefs.filter((item) => item.code !== code);
+    for (const bind of db.value.tagBinds) {
+      bind.tagCodes = bind.tagCodes.filter((item) => item !== code);
+    }
+    return ok('已删除标签');
+  }
+
+  function saveTagBind(input: {
+    kind: 'category' | 'type';
+    scope: 'material' | 'product';
+    tagCodes: string[];
+    targetCode: string;
+  }) {
+    if (!input.targetCode) {
+      return fail('请选择类目或类型');
+    }
+    const hit = db.value.tagBinds.find(
+      (item) =>
+        item.kind === input.kind &&
+        item.scope === input.scope &&
+        item.targetCode === input.targetCode,
+    );
+    if (hit) {
+      hit.tagCodes = [...input.tagCodes];
+      return ok('打标已更新');
+    }
+    db.value.tagBinds.push({
+      id: nextId('TB'),
+      kind: input.kind,
+      scope: input.scope,
+      tagCodes: [...input.tagCodes],
+      targetCode: input.targetCode,
+    });
+    return ok('已打标');
+  }
+
+  function saveQualityRule(input: {
+    advice: string;
+    enabled: boolean;
+    id: string;
+    leftKey: string;
+    operator: 'eq' | 'gt' | 'gte' | 'lt' | 'lte' | 'neq';
+    rightKey: string;
+  }) {
+    if (!input.leftKey || !input.rightKey) {
+      return fail('请选择左右字段');
+    }
+    const advice = input.advice.trim() || '请核对字段';
+    const row = db.value.qualityRules.find((item) => item.id === input.id);
+    const next = {
+      advice,
+      enabled: input.enabled,
+      id: input.id || nextId('QR'),
+      leftKey: input.leftKey,
+      operator: input.operator,
+      rightKey: input.rightKey,
+    };
+    if (row) {
+      Object.assign(row, next);
+      return ok('规则已更新');
+    }
+    db.value.qualityRules.push(next);
+    return ok('规则已新增');
+  }
+
+  function removeQualityRule(id: string) {
+    db.value.qualityRules = db.value.qualityRules.filter(
+      (item) => item.id !== id,
+    );
+    return ok('已删除规则');
   }
 
   function dedupeReport() {
@@ -3616,6 +5080,8 @@ export const useMdmStore = defineStore('root-mdm', () => {
         return;
       }
       ensureLifeConfig(value);
+      ensureMasterData(value);
+      ensurePhase(value);
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(DB_KEY, JSON.stringify(value));
       }
@@ -3650,15 +5116,34 @@ export const useMdmStore = defineStore('root-mdm', () => {
     dedupeReport,
     derive,
     fillWorkOrder,
+    saveSkuTables,
     fmt,
     headerNotices,
     intakePlm,
+    retryInbound,
+    assignTagProjects,
+    saveDispatchRule,
     linkSystemStatuses,
     mapDomainLife,
     metrics,
     pct,
     pendingForMe,
+    canFillPane,
+    canFillWorkOrder,
+    canViewSupplement,
+    ensurePaneSupplement,
+    skuPanes(code: string) {
+      const sku = db.value.productSkus.find((item) => item.code === code);
+      if (!sku) {
+        return [];
+      }
+      return groupsOf(sku);
+    },
+    supplementGaps: viewGaps,
     publishSku,
+    publishSkus,
+    runScheduledPublish,
+    setPublishPolicy,
     poolCheck,
     postReceipt,
     previewNonRd,
@@ -3666,6 +5151,7 @@ export const useMdmStore = defineStore('root-mdm', () => {
     raiseTemplate,
     rejectChange,
     rejectSuggestion,
+    removeBasicNode,
     removeCenterLifecycle,
     removeCategory,
     removeCodeRule,
@@ -3677,19 +5163,47 @@ export const useMdmStore = defineStore('root-mdm', () => {
     requestAlias,
     requestLifecycle,
     requestMasterChange,
+    requestStatusMove,
+    enumOptions,
+    enumLabel,
+    saveEnumGroup,
+    removeEnumGroup,
+    saveEnumItem,
+    removeEnumItem,
+    saveStatusRule,
+    removeStatusRule,
+    nextStatusOptions,
     requestRelation,
     resetDemo,
     resolveCode,
     reviewWorkOrder,
+    saveBasicNode,
     saveCategory,
     saveCodeRule,
     saveFieldDef,
     saveFieldTemplate,
     saveFlow,
+    saveMaterialTag,
     saveProductClass,
     saveProductType,
     scanSla,
+    scanQuality,
+    orderOverdue,
+    saveSlaRule,
+    removeSlaRule,
+    saveSlaReason,
+    removeSlaReason,
+    saveTag,
+    removeTag,
+    saveTagBind,
+    saveQualityRule,
+    removeQualityRule,
+    createFlow,
+    rejectToNode,
+    addSign,
+    ccChange,
     setCenterGate,
+    setMenuHidden,
     scanSuggestions,
     setActor,
     submitSkuProfile,
@@ -3697,6 +5211,7 @@ export const useMdmStore = defineStore('root-mdm', () => {
     submitWorkOrder,
     syncPlm,
     updateCenterLifecycle,
+    updateSupplyExtras,
     upsertRef,
     removeUnitConversion,
     upsertUnitConversion,

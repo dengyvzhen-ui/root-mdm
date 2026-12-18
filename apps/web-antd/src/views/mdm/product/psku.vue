@@ -9,27 +9,15 @@ import type {
 import { computed, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
-import {
-  Button,
-  Drawer,
-  Input,
-  message,
-  Select,
-  Table,
-  Tag,
-} from 'ant-design-vue';
+import { Button, Input, message, Select, Table, Tag } from 'ant-design-vue';
 
-import { GOVERNANCE_META, LIFECYCLE_META, PLM_STATUSES } from '#/mdm/constants';
-import {
-  blankFromSnapshot,
-  blankProfile,
-  omitNonSaleFields,
-  paneByKey,
-  panesFromSnapshot,
-} from '#/mdm/sku-template';
+import { GOVERNANCE_META, LIFECYCLE_META } from '#/mdm/constants';
 import { useMdmStore } from '#/mdm/store';
 
+import ContentDrawer from '../components/ContentDrawer.vue';
 import MdmPage from '../components/MdmPage.vue';
+import MdmQuery from '../components/MdmQuery.vue';
+import { usePager } from '../components/use-pager';
 import SkuForm from './sku-form.vue';
 
 function lifeMeta(lifecycle: string) {
@@ -38,11 +26,12 @@ function lifeMeta(lifecycle: string) {
 
 const store = useMdmStore();
 const router = useRouter();
-const keyword = ref('');
+const { onPage, pager, resetPage } = usePager(8);
+const selected = ref<string[]>([]);
 const open = ref(false);
 const current = ref<null | ProductSku>(null);
 const plmStatus = ref('设计中');
-const life = ref<Lifecycle>('on_sale');
+const life = ref('');
 const fields = ref<Record<string, string>>({});
 const clearance = ref<ClearanceLine[]>([]);
 const combo = ref<ComboLine[]>([]);
@@ -55,12 +44,26 @@ const patch = reactive({
 });
 
 const rows = computed(() =>
-  store.db.productSkus.filter((item) =>
-    `${item.code}${item.name}`
-      .toLowerCase()
-      .includes(keyword.value.trim().toLowerCase()),
-  ),
+  store.db.productSkus.map((item) => ({
+    code: item.code,
+    governance: GOVERNANCE_META[item.governance]?.label ?? item.governance,
+    governanceColor: GOVERNANCE_META[item.governance]?.color ?? 'default',
+    life: statusText(item),
+    lifeColor: lifeMeta(item.lifecycle)?.color ?? 'default',
+    name: item.name,
+    typeName: typeLabel(item),
+    version: String(item.version),
+  })),
 );
+
+const queryColumns = [
+  { key: 'code', label: 'SKU' },
+  { key: 'name', label: '名称' },
+  { key: 'typeName', label: '类型' },
+  { key: 'life', label: '状态' },
+  { key: 'version', label: '版本' },
+  { key: 'governance', label: '治理' },
+];
 
 const supplies = computed(() =>
   store.db.supplySkus.filter(
@@ -68,15 +71,31 @@ const supplies = computed(() =>
   ),
 );
 
-const skuType = computed(() =>
-  (store.db.productTypes ?? []).find(
-    (item) => item.code === current.value?.skuTypeCode,
-  ),
-);
-
 const brands = computed(() =>
   store.db.brands.map((item) => ({ label: item.name, value: item.code })),
 );
+
+function statusText(item: ProductSku) {
+  const code = item.profile?.statusCode || item.lifecycle;
+  const centers = Array.isArray(store.db.centerLifecycles)
+    ? store.db.centerLifecycles
+    : [];
+  const center = centers.find((row) => row.code === code);
+  if (center) {
+    return center.name;
+  }
+  return lifeMeta(item.lifecycle)?.label ?? code;
+}
+
+const nextOptions = computed(() => {
+  if (!current.value) {
+    return [];
+  }
+  const from = current.value.profile?.statusCode || current.value.lifecycle;
+  return store.nextStatusOptions('sku', from);
+});
+
+const plmOptions = computed(() => store.enumOptions('plmStatus'));
 
 function typeName(code?: string) {
   if (!code) {
@@ -101,43 +120,88 @@ function typeLabel(record: ProductSku) {
   return typeName(record.skuTypeCode);
 }
 
-const nonsale = computed(() =>
-  Boolean(current.value?.categoryPath?.includes('NSALE')),
+const manualPublish = computed(() => store.db.publishPolicy?.manual !== false);
+
+const formGroups = computed(() =>
+  current.value ? store.skuPanes(current.value.code) : [],
 );
 
-const formGroups = computed(() => {
-  if (current.value?.fieldSnapshot?.length) {
-    return panesFromSnapshot(
-      omitNonSaleFields(current.value.fieldSnapshot, nonsale.value),
-    );
+const gaps = computed(() =>
+  current.value ? store.supplementGaps(current.value.code) : [],
+);
+
+const supplementGaps = computed(() =>
+  gaps.value.filter((item) => item.supplement),
+);
+
+const ownSupplementGaps = computed(() =>
+  supplementGaps.value.filter((item) => {
+    const code = current.value?.code;
+    if (!code) {
+      return false;
+    }
+    return store.canFillPane(code, item.key);
+  }),
+);
+
+const missingKeys = computed(() =>
+  ownSupplementGaps.value.flatMap((item) => item.missingKeys),
+);
+
+const syncKeys = computed(() =>
+  gaps.value
+    .filter((item) => !item.supplement)
+    .flatMap((item) => item.missingKeys),
+);
+
+const paneMarks = computed(() => {
+  const marks: Record<string, 'done' | 'gap' | 'sync'> = {};
+  for (const pane of formGroups.value) {
+    const gap = gaps.value.find((item) => item.key === pane.key);
+    if (!gap) {
+      marks[pane.key] = 'done';
+    } else if (gap.supplement) {
+      const code = current.value?.code;
+      if (code && store.canFillPane(code, pane.key)) {
+        marks[pane.key] = 'gap';
+      }
+    } else {
+      marks[pane.key] = 'sync';
+    }
   }
-  return (skuType.value?.panes ?? [])
-    .map((key) => paneByKey(key))
-    .filter((item) => item !== undefined);
+  return marks;
 });
+
+function showCode(code: string) {
+  const record = store.db.productSkus.find((item) => item.code === code);
+  if (!record) {
+    return;
+  }
+  show(record);
+}
 
 function show(record: ProductSku) {
   current.value = record;
   plmStatus.value = record.plmStatus || '设计中';
-  life.value = record.lifecycle;
+  const from = record.profile?.statusCode || record.lifecycle;
+  const next = store.nextStatusOptions('sku', from);
+  life.value = next[0]?.value ?? '';
   patch.name = record.name;
   patch.spec = record.spec;
   patch.gtin = record.gtin;
   patch.hsCode = record.hsCode;
   patch.channelHint = record.channelHint;
-  const panes =
-    (store.db.productTypes ?? []).find(
-      (item) => item.code === record.skuTypeCode,
-    )?.panes ?? [];
-  const base = record.fieldSnapshot?.length
-    ? blankFromSnapshot(record.fieldSnapshot)
-    : blankProfile(panes);
-  fields.value = {
-    ...base,
-    ...record.profile,
-    skuCode: record.code,
-    skuNameCn: record.profile?.skuNameCn || record.name,
-  };
+  const profile: Record<string, string> = { ...record.profile };
+  for (const pane of store.skuPanes(record.code)) {
+    for (const field of pane.fields) {
+      if (profile[field.key] === undefined) {
+        profile[field.key] = '';
+      }
+    }
+  }
+  profile.skuCode = record.code;
+  profile.skuNameCn = profile.skuNameCn || record.name;
+  fields.value = profile;
   clearance.value = (record.clearanceLines ?? []).map((item) => ({ ...item }));
   combo.value = (record.comboLines ?? []).map((item) => ({ ...item }));
   open.value = true;
@@ -155,57 +219,33 @@ function sync() {
   }
 }
 
-function submitChange() {
-  if (!current.value) {
-    return;
-  }
-  const diff: Record<string, string> = {};
-  const source = current.value;
-  for (const key of [
-    'name',
-    'spec',
-    'gtin',
-    'hsCode',
-    'channelHint',
-  ] as const) {
-    if (patch[key] !== source[key]) {
-      diff[key] = patch[key];
-    }
-  }
-  const result = store.requestMasterChange('productSku', source.code, diff);
-  if (!result.ok) {
-    message.error(result.message);
-    return;
-  }
-  message.success(result.message);
+function onSelect(keys: unknown) {
+  selected.value = Array.isArray(keys) ? keys.map(String) : [];
 }
 
-function submitProfile() {
-  if (!current.value) {
-    return;
-  }
-  const result = store.submitSkuProfile(
-    current.value.code,
-    { ...fields.value },
-    clearance.value,
-    combo.value,
-  );
+function publishBatch() {
+  const result = store.publishSkus(selected.value);
   if (!result.ok) {
-    message.error(result.message);
+    message.warning(result.message);
     return;
   }
   message.success(result.message);
-  open.value = false;
+  selected.value = [];
+}
+
+function goFill(paneKey: string) {
+  if (!current.value) {
+    return;
+  }
+  const result = store.ensurePaneSupplement(current.value.code, paneKey);
+  if (!result.ok || !result.id) {
+    message.error(result.message);
+    return;
+  }
+  router.push({ path: '/mdm/ticket/list', query: { id: result.id } });
 }
 
 const rdReadonly = computed(() => current.value?.track === 'rd');
-
-const supplements = computed(() =>
-  store.db.workOrders.filter(
-    (item) =>
-      item.targetCode === current.value?.code && item.kind === 'supplement',
-  ),
-);
 
 function publish() {
   if (!current.value) {
@@ -229,57 +269,95 @@ function submitLife() {
     return;
   }
   message.success(result.message);
+  if (result.id) {
+    return;
+  }
+  const from = current.value.profile?.statusCode || current.value.lifecycle;
+  const next = store.nextStatusOptions('sku', from);
+  life.value = next[0]?.value ?? '';
 }
 </script>
 
 <template>
   <MdmPage title="SKU 列表">
-    <Input
-      v-model:value="keyword"
-      allow-clear
-      class="mb-3"
-      placeholder="搜索编码或名称"
-      style="width: 280px"
-    />
-    <Table
-      :data-source="rows"
-      :pagination="{ pageSize: 8 }"
-      row-key="code"
-      :scroll="{ x: 1100 }"
-    >
-      <Table.Column data-index="code" fixed="left" title="SKU" width="170" />
-      <Table.Column data-index="name" title="名称" width="220" />
-      <Table.Column title="类型" width="220">
-        <template #default="{ record }">
-          {{ typeLabel(record) }}
-        </template>
-      </Table.Column>
-      <Table.Column title="状态" width="110">
-        <template #default="{ record }">
-          <Tag :color="lifeMeta(record.lifecycle).color">
-            {{ lifeMeta(record.lifecycle).label }}
-          </Tag>
-        </template>
-      </Table.Column>
-      <Table.Column data-index="version" title="版本" width="70" />
-      <Table.Column title="治理" width="100">
-        <template #default="{ record }">
-          <Tag :color="GOVERNANCE_META[record.governance]?.color">
-            {{ GOVERNANCE_META[record.governance]?.label }}
-          </Tag>
-        </template>
-      </Table.Column>
-      <Table.Column fixed="right" title="操作" width="80">
-        <template #default="{ record }">
-          <Button type="link" @click="show(record)">
-            {{ record.track === 'rd' ? '查看' : '编辑' }}
-          </Button>
-        </template>
-      </Table.Column>
-    </Table>
+    <div v-if="manualPublish" class="mb-3">
+      <Button
+        :disabled="selected.length === 0"
+        type="primary"
+        @click="publishBatch"
+      >
+        批量发布
+      </Button>
+    </div>
+    <MdmQuery :columns="queryColumns" :reset-page="resetPage" :rows="rows">
+      <template #default="{ rows: shown }">
+        <Table
+          :data-source="shown"
+          :pagination="pager"
+          row-key="code"
+          :row-selection="
+            manualPublish
+              ? { onChange: onSelect, selectedRowKeys: selected }
+              : undefined
+          "
+          :scroll="{ x: 1100 }"
+          @change="onPage"
+        >
+          <Table.Column
+            data-index="code"
+            fixed="left"
+            title="SKU"
+            width="170"
+          />
+          <Table.Column data-index="name" title="名称" width="220" />
+          <Table.Column data-index="typeName" title="类型" width="220" />
+          <Table.Column title="状态" width="110">
+            <template #default="{ record }">
+              <Tag :color="record.lifeColor">{{ record.life }}</Tag>
+            </template>
+          </Table.Column>
+          <Table.Column data-index="version" title="版本" width="70" />
+          <Table.Column title="治理" width="100">
+            <template #default="{ record }">
+              <Tag :color="record.governanceColor">{{ record.governance }}</Tag>
+            </template>
+          </Table.Column>
+          <Table.Column fixed="right" title="操作" width="80">
+            <template #default="{ record }">
+              <Button type="link" @click="showCode(record.code)">查看</Button>
+            </template>
+          </Table.Column>
+        </Table>
+      </template>
+    </MdmQuery>
 
-    <Drawer v-model:open="open" :title="current?.code" width="960">
+    <ContentDrawer v-model:open="open" :title="current?.code">
       <template v-if="current">
+        <div
+          v-if="ownSupplementGaps.length > 0"
+          class="mb-4 rounded border p-3"
+        >
+          <div
+            v-for="gap in ownSupplementGaps"
+            :key="gap.key"
+            class="mt-2 flex items-center justify-between gap-3"
+          >
+            <span>
+              {{ gap.label }}
+              <template v-if="gap.missingKeys.length > 0">
+                · {{ gap.missingKeys.length }} 项未填
+              </template>
+            </span>
+            <Button
+              v-if="store.canViewSupplement()"
+              type="link"
+              @click="goFill(gap.key)"
+            >
+              去补录
+            </Button>
+            <span v-else>无补录权限</span>
+          </div>
+        </div>
         <SkuForm
           v-if="formGroups.length > 0"
           v-model:clearance="clearance"
@@ -287,7 +365,10 @@ function submitLife() {
           v-model:fields="fields"
           :brands="brands"
           :groups="formGroups"
-          :readonly="rdReadonly"
+          :missing-keys="missingKeys"
+          :pane-marks="paneMarks"
+          readonly
+          :sync-keys="syncKeys"
         />
         <div v-else class="grid gap-3 md:grid-cols-2">
           <Input
@@ -317,20 +398,6 @@ function submitLife() {
           />
         </div>
         <Table
-          v-if="rdReadonly && supplements.length > 0"
-          class="mt-4"
-          :data-source="supplements"
-          :pagination="false"
-          row-key="id"
-          size="small"
-        >
-          <Table.Column data-index="id" title="补充单" width="110" />
-          <Table.Column data-index="paneLabel" title="页签" />
-          <Table.Column data-index="title" title="内容" />
-          <Table.Column data-index="status" title="状态" width="120" />
-        </Table>
-
-        <Table
           class="mt-4"
           :data-source="supplies"
           :pagination="false"
@@ -344,43 +411,33 @@ function submitLife() {
         </Table>
 
         <div class="mt-4 flex flex-wrap items-center gap-3">
+          <Select
+            v-model:value="life"
+            :options="nextOptions"
+            placeholder="下一状态"
+            style="width: 160px"
+          />
+          <Button @click="submitLife">流转</Button>
           <template v-if="current.track === 'rd'">
             <Select
               v-model:value="plmStatus"
-              :options="
-                PLM_STATUSES.map((item) => ({ label: item, value: item }))
-              "
+              :options="plmOptions"
               style="width: 160px"
             />
             <Button @click="sync">同步</Button>
           </template>
-          <template v-else>
-            <Select
-              v-model:value="life"
-              :options="
-                Object.entries(LIFECYCLE_META).map(([value, meta]) => ({
-                  label: meta.label,
-                  value,
-                }))
-              "
-              style="width: 160px"
-            />
-            <Button @click="submitLife">变更状态</Button>
-          </template>
-          <Button v-if="rdReadonly" type="primary" @click="publish">
-            发布下游
-          </Button>
           <Button
-            v-else
+            v-if="manualPublish"
+            :disabled="supplementGaps.length > 0"
             type="primary"
-            @click="formGroups.length > 0 ? submitProfile() : submitChange()"
+            @click="publish"
           >
-            保存
+            发布下游
           </Button>
           <Button @click="router.push('/mdm/product/derive')">衍生</Button>
           <Button @click="router.push('/mdm/product/control')">卡控</Button>
         </div>
       </template>
-    </Drawer>
+    </ContentDrawer>
   </MdmPage>
 </template>

@@ -218,6 +218,31 @@ export function domainLifeSeed(syncedAt = ''): DomainLifeStatus[] {
   return rows;
 }
 
+function ensureGa(rows: CenterLifecycle[] | undefined) {
+  if (!Array.isArray(rows)) {
+    return;
+  }
+  if (rows.some((item) => item.code === 'GA' || item.statusCode === 'GA')) {
+    return;
+  }
+  let no = 6;
+  if (rows.some((item) => item.no === no)) {
+    no = Math.max(...rows.map((item) => item.no)) + 1;
+  }
+  rows.push({
+    allowBulk: true,
+    allowPurchase: true,
+    allowReplenish: true,
+    allowSale: true,
+    builtin: false,
+    code: 'GA',
+    name: '通用可用',
+    no,
+    rule: '市场上通用可售（允许销售）',
+    statusCode: 'GA',
+  });
+}
+
 const NORM_CODE: Record<string, string> = {
   clearance: 'EOP',
   delisted: 'EOL',
@@ -240,6 +265,7 @@ export function ensureLifeConfig(db: {
       }
     }
   }
+  ensureGa(db.centerLifecycles);
   if (!Array.isArray(db.domainLifeStatuses)) {
     db.domainLifeStatuses = domainLifeSeed();
     return;

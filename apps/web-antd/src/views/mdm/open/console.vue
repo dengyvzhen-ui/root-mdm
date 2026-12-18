@@ -28,7 +28,7 @@ const contract = computed(() => {
   if (!master) {
     return { alias: hit.via === 'alias' ? hit.alias : undefined, master: null };
   }
-  if ('lifecycle' in master) {
+  if ('gtin' in master) {
     return {
       alias: hit.via === 'alias' ? hit.alias : undefined,
       channelBoundary: '渠道上下架不在本响应中定义',
@@ -53,10 +53,7 @@ function query() {
 </script>
 
 <template>
-  <MdmPage
-    description="下游通过统一查询按主码或别名取当前版本。这里是给业务看的查询台，调用会留下日志。"
-    title="统一查询"
-  >
+  <MdmPage title="统一查询">
     <Space>
       <Input
         v-model:value="code"

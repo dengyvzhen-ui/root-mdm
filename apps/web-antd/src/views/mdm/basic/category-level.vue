@@ -18,9 +18,13 @@ import {
 import { useMdmStore } from '#/mdm/store';
 
 import MdmPage from '../components/MdmPage.vue';
+import MdmQuery from '../components/MdmQuery.vue';
+import { usePager } from '../components/use-pager';
 
 const route = useRoute();
 const store = useMdmStore();
+const locked = true;
+const { onPage, pager, resetPage } = usePager();
 const open = ref(false);
 const isNew = ref(true);
 const form = reactive({
@@ -126,6 +130,24 @@ function save() {
   message.success(result.message);
 }
 
+const viewRows = computed(() =>
+  rows.value.map((item) => ({
+    childText: names(item.childCodes),
+    code: item.code,
+    createdAt: item.createdAt,
+    name: item.name,
+    parentText: names(parentsOf(item.code)),
+  })),
+);
+
+const queryColumns = [
+  { key: 'code', label: '编码' },
+  { key: 'name', label: '名称' },
+  { key: 'parentText', label: '所属上级' },
+  { key: 'childText', label: '下级类型' },
+  { key: 'createdAt', label: '创建时间' },
+];
+
 function remove(code: string) {
   const result = store.removeCategory(code);
   if (!result.ok) {
@@ -138,30 +160,40 @@ function remove(code: string) {
 
 <template>
   <MdmPage :title="title">
-    <Button class="mb-3" type="primary" @click="openCreate">添加</Button>
-    <Table :data-source="rows" :pagination="false" row-key="code">
-      <Table.Column data-index="code" title="编码" width="120" />
-      <Table.Column data-index="name" title="名称" width="160" />
-      <Table.Column v-if="level > 1" title="所属上级" width="220">
-        <template #default="{ record }">
-          {{ names(parentsOf(record.code)) }}
-        </template>
-      </Table.Column>
-      <Table.Column v-if="level < 3" title="下级类型">
-        <template #default="{ record }">
-          {{ names(record.childCodes) }}
-        </template>
-      </Table.Column>
-      <Table.Column data-index="createdAt" title="创建时间" width="180" />
-      <Table.Column title="操作" width="140">
-        <template #default="{ record }">
-          <Button type="link" @click="openEdit(record)">编辑</Button>
-          <Popconfirm title="删除该类型？" @confirm="remove(record.code)">
-            <Button danger type="link">删除</Button>
-          </Popconfirm>
-        </template>
-      </Table.Column>
-    </Table>
+    <Button class="mb-3" type="primary" @click="openCreate">新增类型</Button>
+    <MdmQuery :columns="queryColumns" :reset-page="resetPage" :rows="viewRows">
+      <template #default="{ rows: shown }">
+        <Table
+          :data-source="shown"
+          :pagination="pager"
+          row-key="code"
+          @change="onPage"
+        >
+          <Table.Column data-index="code" title="编码" width="120" />
+          <Table.Column data-index="name" title="名称" width="160" />
+          <Table.Column
+            v-if="level > 1"
+            data-index="parentText"
+            title="所属上级"
+            width="220"
+          />
+          <Table.Column
+            v-if="level < 3"
+            data-index="childText"
+            title="下级类型"
+          />
+          <Table.Column data-index="createdAt" title="创建时间" width="180" />
+          <Table.Column v-if="!locked" title="操作" width="140">
+            <template #default="{ record }">
+              <Button type="link" @click="openEdit(record)">编辑</Button>
+              <Popconfirm title="删除该类型？" @confirm="remove(record.code)">
+                <Button danger type="link">删除</Button>
+              </Popconfirm>
+            </template>
+          </Table.Column>
+        </Table>
+      </template>
+    </MdmQuery>
     <Modal
       v-model:open="open"
       :title="isNew ? `添加${title}` : `编辑${title}`"

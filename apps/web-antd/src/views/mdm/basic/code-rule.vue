@@ -32,10 +32,7 @@ const form = reactive({
   remark: '',
 });
 
-const sourceOptions = [
-  { label: '产研同步', value: 'rd' },
-  { label: '非产研', value: 'non_rd' },
-];
+const sourceOptions = computed(() => store.enumOptions('codeSource'));
 
 const rows = computed(() =>
   store.db.codeRules.filter((item) => {
@@ -122,7 +119,7 @@ function remove(record: CodeRule) {
       <Table.Column title="来源" width="110">
         <template #default="{ record }">
           <Tag :color="record.source === 'rd' ? 'blue' : 'green'">
-            {{ record.source === 'rd' ? '产研同步' : '非产研' }}
+            {{ store.enumLabel('codeSource', record.source, record.source) }}
           </Tag>
         </template>
       </Table.Column>

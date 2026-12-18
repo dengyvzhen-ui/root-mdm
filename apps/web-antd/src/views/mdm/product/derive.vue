@@ -7,11 +7,17 @@ import { GOVERNANCE_META } from '#/mdm/constants';
 import { useMdmStore } from '#/mdm/store';
 
 import MdmPage from '../components/MdmPage.vue';
+import MdmQuery from '../components/MdmQuery.vue';
+import SkuViewDrawer from '../components/SkuViewDrawer.vue';
+import { usePager } from '../components/use-pager';
 
 const store = useMdmStore();
+const { onPage, pager, resetPage } = usePager();
 const sourceCode = ref<string | undefined>(undefined);
 const newCode = ref('');
 const newName = ref('');
+const detailOpen = ref(false);
+const detailCode = ref('');
 
 const options = computed(() =>
   store.db.productSkus
@@ -20,8 +26,23 @@ const options = computed(() =>
 );
 
 const derived = computed(() =>
-  store.db.productSkus.filter((item) => item.derivedFrom),
+  store.db.productSkus
+    .filter((item) => item.derivedFrom)
+    .map((item) => ({
+      code: item.code,
+      derivedFrom: item.derivedFrom,
+      governance: GOVERNANCE_META[item.governance]?.label ?? item.governance,
+      governanceColor: GOVERNANCE_META[item.governance]?.color ?? 'default',
+      name: item.name,
+    })),
 );
+
+const queryColumns = [
+  { key: 'code', label: 'SKU' },
+  { key: 'name', label: '名称' },
+  { key: 'derivedFrom', label: '来源' },
+  { key: 'governance', label: '状态' },
+];
 
 function submit() {
   if (!sourceCode.value) {
@@ -36,6 +57,11 @@ function submit() {
   message.success(result.message);
   newCode.value = '';
   newName.value = '';
+}
+
+function showDetail(code: string) {
+  detailCode.value = code;
+  detailOpen.value = true;
 }
 </script>
 
@@ -63,17 +89,30 @@ function submit() {
       />
       <Button type="primary" @click="submit">提交</Button>
     </div>
-    <Table :data-source="derived" :pagination="false" row-key="code">
-      <Table.Column data-index="code" title="SKU" width="180" />
-      <Table.Column data-index="name" title="名称" />
-      <Table.Column data-index="derivedFrom" title="来源" width="180" />
-      <Table.Column title="状态" width="100">
-        <template #default="{ record }">
-          <Tag :color="GOVERNANCE_META[record.governance]?.color">
-            {{ GOVERNANCE_META[record.governance]?.label }}
-          </Tag>
-        </template>
-      </Table.Column>
-    </Table>
+    <MdmQuery :columns="queryColumns" :reset-page="resetPage" :rows="derived">
+      <template #default="{ rows }">
+        <Table
+          :data-source="rows"
+          :pagination="pager"
+          row-key="code"
+          @change="onPage"
+        >
+          <Table.Column data-index="code" title="SKU" width="180" />
+          <Table.Column data-index="name" title="名称" />
+          <Table.Column data-index="derivedFrom" title="来源" width="180" />
+          <Table.Column title="状态" width="100">
+            <template #default="{ record }">
+              <Tag :color="record.governanceColor">{{ record.governance }}</Tag>
+            </template>
+          </Table.Column>
+          <Table.Column title="操作" width="90">
+            <template #default="{ record }">
+              <Button type="link" @click="showDetail(record.code)">详情</Button>
+            </template>
+          </Table.Column>
+        </Table>
+      </template>
+    </MdmQuery>
+    <SkuViewDrawer v-model:open="detailOpen" :code="detailCode" />
   </MdmPage>
 </template>

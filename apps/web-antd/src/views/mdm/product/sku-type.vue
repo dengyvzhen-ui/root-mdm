@@ -22,8 +22,12 @@ import { SKU_PANES } from '#/mdm/sku-template';
 import { useMdmStore } from '#/mdm/store';
 
 import MdmPage from '../components/MdmPage.vue';
+import MdmQuery from '../components/MdmQuery.vue';
+import { usePager } from '../components/use-pager';
 
 const store = useMdmStore();
+const locked = true;
+const { onPage, pager, resetPage } = usePager();
 const selected = ref('');
 const open = ref(false);
 const isNew = ref(true);
@@ -74,6 +78,25 @@ const tree = computed(() => {
       .flatMap((item) => [{ ...item, depth }, ...walk(item.code, depth + 1)]);
   return walk('', 0);
 });
+
+const viewRows = computed(() =>
+  rows.value.map((item) => ({
+    code: item.code,
+    creatable: item.creatable,
+    creatableText: item.creatable ? '可创建' : '上游同步',
+    name: item.name,
+    parentName: parentName(item.parentCode),
+    shortCode: item.shortCode,
+  })),
+);
+
+const queryColumns = [
+  { key: 'parentName', label: '上级分类' },
+  { key: 'name', label: '分类名称' },
+  { key: 'shortCode', label: '简码' },
+  { key: 'creatableText', label: '创建' },
+  { key: 'code', label: '编码' },
+];
 
 function parentName(code: string) {
   if (!code) {
@@ -166,33 +189,45 @@ function remove(code: string) {
         </button>
       </div>
       <div>
-        <Space class="mb-3">
+        <Space v-if="!locked" class="mb-3">
           <Button type="primary" @click="openCreate">添加分类</Button>
         </Space>
-        <Table :data-source="rows" :pagination="false" row-key="code">
-          <Table.Column title="上级分类">
-            <template #default="{ record }">
-              {{ parentName(record.parentCode) }}
-            </template>
-          </Table.Column>
-          <Table.Column data-index="name" title="分类名称" />
-          <Table.Column data-index="shortCode" title="简码" width="100" />
-          <Table.Column title="创建" width="110">
-            <template #default="{ record }">
-              <Tag :color="record.creatable ? 'green' : 'default'">
-                {{ record.creatable ? '可创建' : '上游同步' }}
-              </Tag>
-            </template>
-          </Table.Column>
-          <Table.Column title="操作" width="140">
-            <template #default="{ record }">
-              <Button type="link" @click="openEdit(record)">编辑</Button>
-              <Popconfirm title="删除该类型？" @confirm="remove(record.code)">
-                <Button danger type="link">删除</Button>
-              </Popconfirm>
-            </template>
-          </Table.Column>
-        </Table>
+        <MdmQuery
+          :columns="queryColumns"
+          :reset-page="resetPage"
+          :rows="viewRows"
+        >
+          <template #default="{ rows: shown }">
+            <Table
+              :data-source="shown"
+              :pagination="pager"
+              row-key="code"
+              @change="onPage"
+            >
+              <Table.Column data-index="parentName" title="上级分类" />
+              <Table.Column data-index="name" title="分类名称" />
+              <Table.Column data-index="shortCode" title="简码" width="100" />
+              <Table.Column title="创建" width="110">
+                <template #default="{ record }">
+                  <Tag :color="record.creatable ? 'green' : 'default'">
+                    {{ record.creatableText }}
+                  </Tag>
+                </template>
+              </Table.Column>
+              <Table.Column v-if="!locked" title="操作" width="140">
+                <template #default="{ record }">
+                  <Button type="link" @click="openEdit(record)">编辑</Button>
+                  <Popconfirm
+                    title="删除该类型？"
+                    @confirm="remove(record.code)"
+                  >
+                    <Button danger type="link">删除</Button>
+                  </Popconfirm>
+                </template>
+              </Table.Column>
+            </Table>
+          </template>
+        </MdmQuery>
       </div>
     </div>
 

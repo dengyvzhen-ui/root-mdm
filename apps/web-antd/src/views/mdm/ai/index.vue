@@ -38,10 +38,7 @@ function reject(id: string) {
 </script>
 
 <template>
-  <MdmPage
-    description="查重、归类和风险识别只输出建议。人工确认后进入变更单，审批通过才回写主档。建议来源记在日志里。"
-    title="AI 建议"
-  >
+  <MdmPage title="AI 建议">
     <Button class="mb-3" @click="scan">重新扫描</Button>
     <div class="grid gap-3">
       <Card v-for="item in store.db.suggestions" :key="item.id" size="small">

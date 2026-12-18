@@ -1,7 +1,10 @@
 <script lang="ts" setup>
+import type { WorkOrder } from '#/mdm/types';
+
+import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 
-import { Button, Card, message, Tag } from 'ant-design-vue';
+import { Card, Tag } from 'ant-design-vue';
 
 import { DOMAIN_LABEL } from '#/mdm/constants';
 import { useMdmStore } from '#/mdm/store';
@@ -11,32 +14,38 @@ import MdmPage from '../components/MdmPage.vue';
 const store = useMdmStore();
 const router = useRouter();
 
-const columns = [
-  {
-    key: 'todo',
-    match: (status: string) => status === 'open' || status === 'escalated',
-    title: '待补录',
-  },
-  {
-    key: 'domain',
-    match: (status: string) => status === 'review_domain',
-    title: '领域审核',
-  },
-  {
-    key: 'mdm',
-    match: (status: string) => status === 'review_mdm',
-    title: '主数据复核',
-  },
-  {
-    key: 'done',
-    match: (status: string) => status === 'done',
-    title: '已完成',
-  },
-];
+const columnKeys = [
+  'open',
+  'escalated',
+  'review_domain',
+  'review_mdm',
+  'done',
+  'rejected',
+] as const;
 
-function scan() {
-  const count = store.scanSla();
-  message.info(count > 0 ? `升级了 ${count} 张工单` : '没有新的超时工单');
+const columns = computed(() =>
+  columnKeys.map((key) => ({
+    key,
+    title: store.enumLabel('ticketStatus', key, key),
+  })),
+);
+
+const grouped = computed(() => {
+  const bucket: Record<string, WorkOrder[]> = {};
+  for (const column of columns.value) {
+    bucket[column.key] = [];
+  }
+  for (const order of store.db.workOrders) {
+    const list = bucket[order.status];
+    if (list) {
+      list.push(order);
+    }
+  }
+  return bucket;
+});
+
+function urgent(order: WorkOrder) {
+  return store.orderOverdue(order);
 }
 
 function open(id: string) {
@@ -45,35 +54,37 @@ function open(id: string) {
 </script>
 
 <template>
-  <MdmPage
-    description="看板公开工单进度。超时工单会标成已升级，先到领域负责人，再到主数据运营。"
-    title="工单看板"
-  >
-    <Button class="mb-3" @click="scan">执行 SLA 扫描</Button>
-    <div class="grid gap-3 md:grid-cols-4">
+  <MdmPage title="进度看板">
+    <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
       <Card
         v-for="column in columns"
         :key="column.key"
-        :title="column.title"
         size="small"
+        :title="`${column.title} ${grouped[column.key]?.length ?? 0}`"
       >
-        <div
-          v-for="item in store.db.workOrders.filter((order) =>
-            column.match(order.status),
-          )"
-          :key="item.id"
-          class="mb-2 cursor-pointer rounded border p-2 text-sm"
-          @click="open(item.id)"
-        >
-          <div class="font-medium">{{ item.id }}</div>
-          <div>{{ item.title }}</div>
-          <div class="mt-1 flex gap-1">
-            <Tag>{{ DOMAIN_LABEL[item.domain] }}</Tag>
-            <Tag v-if="item.status === 'escalated'" color="orange">
-              升级 {{ item.escalateLevel }}
-            </Tag>
-            <Tag v-if="item.onTime === false" color="red">超时完成</Tag>
-          </div>
+        <div class="flex max-h-[640px] flex-col gap-2 overflow-auto">
+          <button
+            v-for="item in grouped[column.key]"
+            :key="item.id"
+            class="rounded border p-2 text-left text-sm"
+            type="button"
+            @click="open(item.id)"
+          >
+            <div class="font-medium">{{ item.id }}</div>
+            <div>{{ item.targetCode }}</div>
+            <div class="mt-1 flex flex-wrap gap-1">
+              <Tag>
+                {{
+                  store.enumLabel(
+                    'domain',
+                    item.domain,
+                    DOMAIN_LABEL[item.domain],
+                  )
+                }}
+              </Tag>
+              <Tag v-if="urgent(item)" color="red">紧急</Tag>
+            </div>
+          </button>
         </div>
       </Card>
     </div>

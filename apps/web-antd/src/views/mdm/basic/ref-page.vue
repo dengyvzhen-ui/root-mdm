@@ -21,9 +21,12 @@ import {
 import { useMdmStore } from '#/mdm/store';
 
 import MdmPage from '../components/MdmPage.vue';
+import MdmQuery from '../components/MdmQuery.vue';
+import { usePager } from '../components/use-pager';
 
 const route = useRoute();
 const store = useMdmStore();
+const { onPage, pager, resetPage } = usePager();
 
 const kindMap: Record<string, RefKind> = {
   MdmAttribute: 'attribute',
@@ -144,41 +147,59 @@ watch(kind, () => {
 </script>
 
 <template>
-  <MdmPage :description="info.desc" :title="info.title">
+  <MdmPage :title="info.title">
     <div class="mb-3">
       <Button type="primary" @click="create">新增</Button>
     </div>
-    <Table :data-source="rows" :pagination="{ pageSize: 8 }" row-key="code">
-      <Table.Column data-index="code" title="编码" width="160" />
-      <Table.Column data-index="name" title="名称" />
-      <Table.Column
-        v-if="info.parent"
-        data-index="parentCode"
-        title="上级编码"
-        width="160"
-      />
-      <Table.Column data-index="extra" :title="info.extra" />
-      <Table.Column data-index="enabled" title="状态" width="100">
-        <template #default="{ record }">
-          <Tag :color="record.enabled ? 'green' : 'default'">
-            {{ record.enabled ? '启用' : '停用' }}
-          </Tag>
-        </template>
-      </Table.Column>
-      <Table.Column title="操作" width="160">
-        <template #default="{ record }">
-          <Space>
-            <Button type="link" @click="edit(record)">编辑</Button>
-            <Popconfirm
-              title="删除这条参考数据？"
-              @confirm="remove(record.code)"
-            >
-              <Button danger type="link">删除</Button>
-            </Popconfirm>
-          </Space>
-        </template>
-      </Table.Column>
-    </Table>
+    <MdmQuery
+      :columns="[
+        { key: 'code', label: '编码' },
+        { key: 'name', label: '名称' },
+        { key: 'parentCode', label: '上级编码' },
+        { key: 'extra', label: info.extra },
+      ]"
+      :reset-page="resetPage"
+      :rows="rows"
+    >
+      <template #default="{ rows: shown }">
+        <Table
+          :data-source="shown"
+          :pagination="pager"
+          row-key="code"
+          @change="onPage"
+        >
+          <Table.Column data-index="code" title="编码" width="160" />
+          <Table.Column data-index="name" title="名称" />
+          <Table.Column
+            v-if="info.parent"
+            data-index="parentCode"
+            title="上级编码"
+            width="160"
+          />
+          <Table.Column data-index="extra" :title="info.extra" />
+          <Table.Column data-index="enabled" title="状态" width="100">
+            <template #default="{ record }">
+              <Tag :color="record.enabled ? 'green' : 'default'">
+                {{ record.enabled ? '启用' : '停用' }}
+              </Tag>
+            </template>
+          </Table.Column>
+          <Table.Column title="操作" width="160">
+            <template #default="{ record }">
+              <Space>
+                <Button type="link" @click="edit(record)">编辑</Button>
+                <Popconfirm
+                  title="删除这条参考数据？"
+                  @confirm="remove(record.code)"
+                >
+                  <Button danger type="link">删除</Button>
+                </Popconfirm>
+              </Space>
+            </template>
+          </Table.Column>
+        </Table>
+      </template>
+    </MdmQuery>
 
     <Modal
       v-model:open="open"

@@ -38,10 +38,7 @@ function checkAlias() {
 </script>
 
 <template>
-  <MdmPage
-    description="产研和产研以外的建码共用一个号池。别名只用于反解，不能写进主码字段。供应链 SKU 必须挂产品 SKU。"
-    title="号池与编码"
-  >
+  <MdmPage title="号池与编码">
     <Alert
       class="mb-4"
       message="一物一码。历史码、渠道码、平台码、PLM 码都挂到唯一主码。同一产品 SKU 可以有多家供应商，箱规和报价各自独立。"

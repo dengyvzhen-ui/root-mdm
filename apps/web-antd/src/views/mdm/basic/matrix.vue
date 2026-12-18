@@ -13,10 +13,7 @@ function domainLabel(domain: string) {
 </script>
 
 <template>
-  <MdmPage
-    description="同一字段只有一个主写方。变更按这个归属会签，缺项按这个归属拆工单。字段级清单仍会在 M0 与各域会签后补齐，这里先落方案里的核心字段。"
-    title="字段归属"
-  >
+  <MdmPage title="字段归属">
     <Table :data-source="FIELD_OWNER" :pagination="false" row-key="key">
       <Table.Column data-index="object" title="对象" width="160" />
       <Table.Column data-index="label" title="字段" width="140" />

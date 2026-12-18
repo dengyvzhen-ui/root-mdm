@@ -48,6 +48,7 @@ export interface Spu {
   code: string;
   createdAt: string;
   governance: Governance;
+  lifecycle?: string;
   name: string;
   source: Source;
   track: Track;
@@ -65,6 +66,33 @@ export interface ClearanceLine {
 export interface ComboLine {
   qty: string;
   skuCode: string;
+}
+
+export type BasicKind = 'category' | 'type';
+export type BasicScope = 'material' | 'product';
+
+export interface BasicNode {
+  code: string;
+  createdAt: string;
+  kind: BasicKind;
+  level: number;
+  name: string;
+  parentCode: string;
+  scope: BasicScope;
+  source: 'manual' | 'sync';
+  status: 'active' | 'disabled';
+  tag: string;
+}
+
+export interface MaterialItem {
+  categoryCode: string;
+  code: string;
+  name: string;
+  spec: string;
+  status: 'active' | 'disabled';
+  supplierName: string;
+  syncedAt: string;
+  typeCode: string;
 }
 
 export interface ProductClass {
@@ -96,11 +124,20 @@ export interface SkuCategory {
   name: string;
 }
 
+export type FieldValueType = 'bool' | 'date' | 'enum' | 'number' | 'text';
+
 export interface FieldDef {
   auto?: boolean;
   code: string;
   createdAt: string;
+  createdBy: string;
   elementCodes: string[];
+  fieldType: FieldValueType;
+  flex1: string;
+  flex2: string;
+  flex3: string;
+  flex4: string;
+  flex5: string;
   input: 'select' | 'text';
   kind: 'element' | 'project';
   name: string;
@@ -109,6 +146,8 @@ export interface FieldDef {
   required?: boolean;
   table?: 'clearance' | 'combo';
   unit?: string;
+  updatedAt: string;
+  updatedBy: string;
 }
 
 export interface TemplatePick {
@@ -202,6 +241,7 @@ export interface SupplySku {
   supplierCode: string;
   supplierName: string;
   uom: string;
+  extras?: Record<string, string>;
   updatedAt: string;
   version: number;
 }
@@ -275,6 +315,7 @@ export type ChangeType =
   | 'master_change'
   | 'msku_bind'
   | 'relation'
+  | 'status_move'
   | 'supply_create';
 
 export interface ChangePayload {
@@ -307,6 +348,7 @@ export interface LogLine {
 }
 
 export interface ChangeOrder {
+  ccActorIds?: string[];
   createdAt: string;
   createdBy: string;
   id: string;
@@ -336,13 +378,15 @@ export interface WorkOrder {
   fields: WorkField[];
   finishedAt: string;
   id: string;
-  kind: 'diff_receipt' | 'missing_field' | 'supplement';
+  kind: 'diff_receipt' | 'it' | 'missing_field' | 'supplement';
   paneKey?: string;
   paneLabel?: string;
   logs: LogLine[];
   onTime: boolean | null;
   originDueAt: string;
+  overdueReason?: string;
   slaHours: number;
+  sourceKey?: string;
   status:
     | 'done'
     | 'escalated'
@@ -365,10 +409,13 @@ export interface FlowNodeTemplate {
 }
 
 export interface FlowTemplate {
+  bindKey?: string;
+  bindKind?: 'pane' | 'template';
   code: string;
   name: string;
   nodes: FlowNodeTemplate[];
   scene: string;
+  script?: string;
 }
 
 export interface PlmPayload {
@@ -382,8 +429,12 @@ export interface PlmPayload {
   name: string;
   plmCode: string;
   plmStatus: string;
+  failReason?: string;
+  objectKind?: 'material' | 'product';
   quote: number;
+  retryCount?: number;
   receivedAt: string;
+  sourceSystem?: 'PLM' | 'SRM';
   spec: string;
   status: 'intaken' | 'pending' | 'rejected';
   supplierCode: string;
@@ -405,7 +456,17 @@ export interface DistTask {
   version: number;
 }
 
+export type DispatchWhen = 'physical' | 'purchasable' | 'sellable';
+
+export interface DispatchRule {
+  enabled: boolean;
+  id: string;
+  target: string;
+  when: DispatchWhen;
+}
+
 export interface AiSuggestion {
+  advice?: string;
   createdAt: string;
   detail: string;
   id: string;
@@ -414,6 +475,48 @@ export interface AiSuggestion {
   targetCode: string;
   title: string;
   type: 'classify' | 'dedupe' | 'risk';
+}
+
+export interface SlaRule {
+  category: string;
+  enabled: boolean;
+  escalateHours: number;
+  hours: number;
+  id: string;
+  scope: 'domain' | 'kind';
+  script: string;
+}
+
+export interface SlaReason {
+  enabled: boolean;
+  id: string;
+  name: string;
+}
+
+export interface TagDef {
+  code: string;
+  enabled: boolean;
+  name: string;
+  projectCodes?: string[];
+}
+
+export interface TagBind {
+  id: string;
+  kind: BasicKind;
+  scope: BasicScope;
+  tagCodes: string[];
+  targetCode: string;
+}
+
+export type CompareOp = 'eq' | 'gt' | 'gte' | 'lt' | 'lte' | 'neq';
+
+export interface QualityRule {
+  advice: string;
+  enabled: boolean;
+  id: string;
+  leftKey: string;
+  operator: CompareOp;
+  rightKey: string;
 }
 
 export interface AuditLog {
@@ -467,9 +570,41 @@ export interface DomainLifeStatus {
   system: LifeSystem;
 }
 
+export interface EnumItem {
+  enabled: boolean;
+  label: string;
+  value: string;
+}
+
+export interface EnumGroup {
+  builtin: boolean;
+  code: string;
+  items: EnumItem[];
+  name: string;
+}
+
+export type StatusTarget = 'sku' | 'spu';
+
+export interface StatusRule {
+  flowCode: string;
+  fromCode: string;
+  id: string;
+  kind: 'next' | 'same';
+  target: StatusTarget;
+  toCode: string;
+}
+
+export interface PublishPolicy {
+  intervalMinutes: number;
+  lastRunAt: string;
+  manual: boolean;
+  scheduled: boolean;
+}
+
 export interface Database {
   aliases: AliasRecord[];
   attributes: RefItem[];
+  basicNodes: BasicNode[];
   brands: RefItem[];
   categories: RefItem[];
   centerLifecycles: CenterLifecycle[];
@@ -478,24 +613,36 @@ export interface Database {
   colors: RefItem[];
   combos: ComboRel[];
   domainLifeStatuses: DomainLifeStatus[];
+  dispatchRules: DispatchRule[];
+  enums: EnumGroup[];
   fieldDefs: FieldDef[];
   fieldTemplates: FieldTemplate[];
   flows: FlowTemplate[];
+  hiddenMenus: string[];
   logs: AuditLog[];
+  materials: MaterialItem[];
   mskus: Msku[];
   packages: PackageRel[];
   payloads: PlmPayload[];
   productClasses: ProductClass[];
   productSkus: ProductSku[];
   productTypes: ProductType[];
+  publishPolicy: PublishPolicy;
+  qualityRules: QualityRule[];
   skuCategories: SkuCategory[];
+  slaReasons: SlaReason[];
+  slaRules: SlaRule[];
   schema: number;
   seq: Record<string, number>;
   sizes: RefItem[];
   spus: Spu[];
+  statusRules: StatusRule[];
+  statusRulesReady: boolean;
   substitutes: SubstituteRel[];
   suggestions: AiSuggestion[];
   supplySkus: SupplySku[];
+  tagBinds: TagBind[];
+  tagDefs: TagDef[];
   tasks: DistTask[];
   unitConversions: UnitConversion[];
   units: RefItem[];
